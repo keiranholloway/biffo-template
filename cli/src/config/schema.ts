@@ -108,8 +108,8 @@ export const BiffoConfigSchema = z
         schema_path: z.string().nullable().default(null),
         migrations_path: z.string().default('services/api/migrations'),
       })
-      .default({}),
-    modules: ModulesSchema.default({}),
+      .prefault({}),
+    modules: ModulesSchema.prefault({}),
     design_tokens: DesignTokensSchema.optional(),
   })
   .superRefine((config, ctx) => {

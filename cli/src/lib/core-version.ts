@@ -47,13 +47,13 @@ const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/
 const DeclinedMigrationSchema = z.object({
   /** The *template's* filename for the migration, e.g. `0010_add_organizations.py`. */
   file: z
-    .string({ required_error: 'file is required — it must name a template migration' })
+    .string({ error: 'file is required — it must name a template migration' })
     .min(1, 'file is required — it must name a template migration'),
-  // `required_error` as well as `min(1)`: zod reports a bare "Required" for an
+  // `error` as well as `min(1)`: zod reports a bare "Required" for an
   // absent key, which would lose the guidance in the exact case most likely to
   // occur — someone adding an entry and omitting the field.
   reason: z
-    .string({ required_error: 'reason is required — a decline nobody can review is drift' })
+    .string({ error: 'reason is required — a decline nobody can review is drift' })
     .min(1, 'reason is required — a decline nobody can review is drift'),
   /** Optional `owner/repo#123` recording where the decline is being resolved. */
   upstream: z.string().optional(),

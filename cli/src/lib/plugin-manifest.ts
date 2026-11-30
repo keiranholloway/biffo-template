@@ -51,12 +51,10 @@ const RESERVED_COLUMN_NAMES = new Set(['id', 'tenant_id', 'created_at', 'updated
 const COLUMN_TYPE_PATTERN = /^(String|Integer|Text|Boolean|Float|DateTime)(\(.*\))?$/
 
 const ColumnDefinitionSchema = z.object({
-  name: z.string().refine(
-    (n) => !RESERVED_COLUMN_NAMES.has(n),
-    (n) => ({
-      message: `Column '${n}' is reserved and added automatically; it must not be declared in the manifest.`,
-    }),
-  ),
+  name: z.string().refine((n) => !RESERVED_COLUMN_NAMES.has(n), {
+    error: (iss) =>
+      `Column '${String(iss.input)}' is reserved and added automatically; it must not be declared in the manifest.`,
+  }),
   type: z
     .string()
     .regex(
@@ -111,11 +109,11 @@ const PermissionRuleSchema = z
 // key (e.g. `delet`) is a hard error rather than a silently-denied operation.
 const TablePermissionsSchema = z
   .object({
-    list: PermissionRuleSchema.default({}),
-    read: PermissionRuleSchema.default({}),
-    create: PermissionRuleSchema.default({}),
-    update: PermissionRuleSchema.default({}),
-    delete: PermissionRuleSchema.default({}),
+    list: PermissionRuleSchema.prefault({}),
+    read: PermissionRuleSchema.prefault({}),
+    create: PermissionRuleSchema.prefault({}),
+    update: PermissionRuleSchema.prefault({}),
+    delete: PermissionRuleSchema.prefault({}),
   })
   .strict()
 
@@ -124,7 +122,7 @@ const TableDefinitionSchema = z
     name: z.string().regex(/^[a-z][a-z0-9_]*$/, 'table name must be snake_case, e.g. rbac_roles'),
     columns: z.array(ColumnDefinitionSchema).default([]),
     indexes: z.array(IndexDefinitionSchema).default([]),
-    permissions: TablePermissionsSchema.default({}),
+    permissions: TablePermissionsSchema.prefault({}),
   })
   .superRefine((table, ctx) => {
     const colCounts = new Map<string, number>()
@@ -290,7 +288,7 @@ const UserFrontendSchema = z
 const ToolDeclarationSchema = z.object({
   name: z.string(),
   description: z.string(),
-  parameters: z.record(z.string(), z.unknown()).default({}),
+  parameters: z.record(z.string(), z.unknown()).prefault({}),
 })
 
 // A plugin's tenant-scoped baseline-row seed (ADR-0005 DDL import,

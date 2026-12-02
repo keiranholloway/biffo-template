@@ -12,8 +12,9 @@ exclude = ["services/_plugins"]
 #   anyio  >=4.14.2: CVE-2026-63374, CVE-2026-64847, CVE-2026-63349
 #   pyjwt  >=2.14.0: CVE-2026-102274
 #   urllib3 >=2.8.0: CVE-2026-97687
+#   dnspython >=2.9.2: CVE-2026-114605, CVE-2026-128089
 [tool.uv]
-constraint-dependencies = ["anyio>=4.14.2", "pyjwt>=2.14.0", "urllib3>=2.8.0"]
+constraint-dependencies = ["anyio>=4.14.2", "pyjwt>=2.14.0", "urllib3>=2.8.0", "dnspython>=2.9.2"]
 
 # ============================================================================
 # Ruff — SINGLE authoritative config (issue #345).

@@ -351,6 +351,19 @@ const ConfigDeclarationSchema = z
   })
   .strict()
 
+// Mirrors biffo_plugin_sdk.plugin.ReconcileDeclaration: where the fleet reads the
+// plugin's reconcile status from.
+const ReconcileDeclarationSchema = z
+  .object({
+    status_url: z
+      .string()
+      .regex(
+        /^https?:\/\/[^\s]+$/,
+        'must be an absolute URL, e.g. https://example.com/api/v1/plugins/<name>/reconcile-status',
+      ),
+  })
+  .strict()
+
 export const PluginManifestSchema = z
   .object({
     name: z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be a lowercase kebab-case slug'),
@@ -391,6 +404,8 @@ export const PluginManifestSchema = z
     // The needs this plugin declares the instance must supply (biffo-template#1517)
     // — never values, only name/kind/required/description.
     config: z.array(ConfigDeclarationSchema).default([]),
+    // Optional — a plugin that reports no reconcile status omits it.
+    reconcile: ReconcileDeclarationSchema.optional(),
   })
   .superRefine((manifest, ctx) => {
     const tableNames = new Set(manifest.tables.map((t) => t.name))

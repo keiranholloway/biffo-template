@@ -156,6 +156,8 @@ def build_plugin_host(
                 ),
                 app_load_failed=app_failed,
                 admin_app_load_failed=admin_failed,
+                reconcile_declared=p.reconcile_declared,
+                vendored_sha=p.vendored_sha,
             )
         )
     return build_host(

@@ -161,6 +161,17 @@ resource "aws_apigatewayv2_route" "plugin_ui_shell_assets" {
   authorization_type = "NONE"
 }
 
+# A plugin's reconcile status (manifest `reconcile`), read by the fleet with no
+# user token. The host serves it itself (mount.py) and answers only with the
+# vendored plugin commit sha; a plugin that declares no `reconcile` has no such
+# route there, so the request falls through to its token-gated app.
+resource "aws_apigatewayv2_route" "plugin_reconcile_status" {
+  api_id             = module.api_gateway.api_id
+  route_key          = "GET /api/v1/plugins/{name}/reconcile-status"
+  target             = "integrations/${aws_apigatewayv2_integration.plugin_host.id}"
+  authorization_type = "NONE"
+}
+
 variable "plugin_host_environment" {
   description = <<-EOT
     Extra environment variables for the shared plugin host (ADR-0021).

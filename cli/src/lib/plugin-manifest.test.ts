@@ -701,3 +701,19 @@ describe('validateManifest — tool declarations (ADR-0014 §7, #569)', () => {
     ).toThrow()
   })
 })
+
+describe('validateManifest — reconcile declaration (#2572)', () => {
+  const status_url = 'https://example.com/api/v1/plugins/scout/reconcile-status'
+
+  it('accepts a reconcile declaration and round-trips it', () => {
+    const m = validateManifest({ name: 'scout', version: '1.0.0', reconcile: { status_url } })
+    expect(m.reconcile).toEqual({ status_url })
+  })
+
+  it.each([{}, { status_url: '/reconcile-status' }, { status_url, statusurl: 'y' }])(
+    'rejects a malformed declaration %j',
+    (reconcile) => {
+      expect(() => validateManifest({ name: 'scout', version: '1.0.0', reconcile })).toThrow()
+    },
+  )
+})

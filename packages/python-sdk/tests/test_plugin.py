@@ -26,6 +26,7 @@ from biffo_plugin_sdk import (
     UserIngress,
     load_manifest,
     register_plugin,
+    report_reconciled,
 )
 from pydantic import ValidationError
 
@@ -1225,3 +1226,30 @@ class TestIngressRequiredGroupSettingReference:
             manifest = PluginManifest.model_validate(self._manifest("founder"))
         assert manifest.user_ingress is not None
         assert manifest.user_ingress.required_group == "founder"
+
+
+def test_manifest_accepts_a_reconcile_declaration() -> None:
+    url = "https://x.example/api/v1/plugins/scout/reconcile-status"
+    manifest = PluginManifest.model_validate(
+        {"name": "scout", "version": "1.0.0", "reconcile": {"status_url": url}}
+    )
+    assert manifest.reconcile is not None
+    assert manifest.reconcile.status_url == url
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [{}, {"status_url": "/reconcile-status"}, {"status_url": "https://x", "statusurl": "y"}],
+)
+def test_manifest_rejects_a_malformed_reconcile_declaration(declaration: dict) -> None:
+    with pytest.raises(ValidationError):
+        PluginManifest.model_validate(
+            {"name": "scout", "version": "1.0.0", "reconcile": declaration}
+        )
+
+
+def test_report_reconciled_outside_the_host_records_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    report_reconciled()
+    assert "nothing recorded" in caplog.text

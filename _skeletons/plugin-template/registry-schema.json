@@ -360,6 +360,19 @@
         "additionalProperties": false
       },
       "description": "Named needs (a credential, a group name, a feature flag) this manifest declares that the INSTANCE must supply at install time — never values, only name/kind/required/description (biffo-template#1517). See ConfigDeclaration in biffo_plugin_sdk.plugin for the full mechanism."
+    },
+    "reconcile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status_url"],
+      "properties": {
+        "status_url": {
+          "type": "string",
+          "pattern": "^https?://[^\\s]+$",
+          "description": "Absolute URL the fleet reads the reconcile status from: normally https://<instance domain>/api/v1/plugins/<name>/reconcile-status."
+        }
+      },
+      "description": "Declares that this plugin reports when its Core-side seeded state was last reconciled (biffo_plugin_sdk.report_reconciled). Optional."
     }
   },
   "additionalProperties": false

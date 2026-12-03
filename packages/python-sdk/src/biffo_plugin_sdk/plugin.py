@@ -595,6 +595,26 @@ class UserFrontend(BaseModel):
         return _require_group(value)
 
 
+class ReconcileDeclaration(BaseModel):
+    """Declares that this plugin reports when its Core-side seeded state (workflow
+    definitions, agent rows, catalog rows) was last reconciled.
+
+    A deploy never updates that state by itself, so the plugin reconciles it on
+    startup and, only after every step has succeeded, calls
+    :func:`biffo_plugin_sdk.reconcile.report_reconciled`. The shared plugin host
+    then answers ``GET /api/v1/plugins/<name>/reconcile-status``, without a user
+    token, with ``{"sha": "<vendored plugin sha>"}`` (503 until reported).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    status_url: str = Field(
+        pattern=r"^https?://[^\s]+$",
+        description="Absolute URL the fleet reads the reconcile status from: normally "
+        "https://<instance domain>/api/v1/plugins/<name>/reconcile-status.",
+    )
+
+
 class EventSubscription(BaseModel):
     """An EventBridge event the plugin reacts to (ADR-0003).
 
@@ -772,6 +792,8 @@ class PluginManifest(BaseModel):
     # — never values, only name/kind/required/description. See ConfigDeclaration's
     # docstring for the full mechanism this closes.
     config: list[ConfigDeclaration] = []
+    # Where the plugin's reconcile status can be read. See ReconcileDeclaration.
+    reconcile: ReconcileDeclaration | None = None
 
     @model_validator(mode="after")
     def _validate_routes_reference_declared_tables(self) -> PluginManifest:

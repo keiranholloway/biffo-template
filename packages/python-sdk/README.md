@@ -105,6 +105,21 @@ async def handler(raw_event: dict, context: object) -> None:
 Lambda's role, which is the plugin→Core auth mechanism (ADR-0009). Set
 `BIFFO_CORE_AUTH_MODE=none` for an unsigned client in local runs and tests.
 
+## Reconcile status
+
+Core-side state a plugin seeds (workflow definitions, agent rows, catalog rows)
+is not updated by a deploy, so reconcile it on startup. To let the fleet see that
+this happened, declare where to read it in `biffo.plugin.json`:
+
+```json
+{ "reconcile": { "status_url": "https://<domain>/api/v1/plugins/<name>/reconcile-status" } }
+```
+
+and call `report_reconciled()` only after every reconcile step has succeeded. The
+shared plugin host serves that route without a user token: `{"sha": "<vendored
+plugin commit>"}` once reported, 503 until then (or if the vendored copy records
+no commit).
+
 ## Public API
 
 | Export                                                                                                     | What it is                                                                              |
@@ -114,6 +129,7 @@ Lambda's role, which is the plugin→Core auth mechanism (ADR-0009). Set
 | `TableDefinition`, `ColumnDefinition`, `IndexDefinition`, `TablePermissions`, `PermissionRule`, `RouteDef` | Manifest sub-models                                                                     |
 | `BiffoAPIClient`, `BiffoAPIError`                                                                          | Unauthenticated async Core API transport, and its single error type                     |
 | `SignedCoreClient`, `create_core_client`                                                                   | SigV4-signing client (ADR-0009) and the factory that picks it by default                |
+| `ReconcileDeclaration`, `report_reconciled`                                                                | Reconcile-status declaration, and the report that a startup reconcile succeeded         |
 | `BiffoEvent`, `EventSubscriber`, `create_event_handler`                                                    | Event model, dispatch registry, and the raw-EventBridge-payload parser                  |
 
 ## Environment

@@ -961,6 +961,11 @@ jobs:
             cp -r "$plugin_dir"/src/. "$pkg/"
             mkdir -p "$pkg/services/$name"
             cp "$manifest" "$pkg/services/$name/biffo.plugin.json"
+            # The vendored commit sha, which the host reports as the plugin's
+            # reconcile status. Absent for a plugin with no provenance record.
+            if [ -f "$plugin_dir/.biffo-plugin-provenance.json" ]; then
+              cp "$plugin_dir/.biffo-plugin-provenance.json" "$pkg/services/$name/"
+            fi
             # admin_ingress's built UI shell (biffo-template#627/#632) is served
             # by this same Lambda, read from services/<name>/web-admin/dist via
             # BIFFO_PLUGINS_ROOT -- build it here (pnpm install and
@@ -1867,6 +1872,11 @@ jobs:
             cp -r "$plugin_dir"/src/. "$pkg/"
             mkdir -p "$pkg/services/$name"
             cp "$manifest" "$pkg/services/$name/biffo.plugin.json"
+            # The vendored commit sha, which the host reports as the plugin's
+            # reconcile status. Absent for a plugin with no provenance record.
+            if [ -f "$plugin_dir/.biffo-plugin-provenance.json" ]; then
+              cp "$plugin_dir/.biffo-plugin-provenance.json" "$pkg/services/$name/"
+            fi
             # admin_ingress's built UI shell (biffo-template#627/#632) is served
             # by this same Lambda, read from services/<name>/web-admin/dist via
             # BIFFO_PLUGINS_ROOT -- build it here (pnpm install and
@@ -2785,6 +2795,11 @@ jobs:
             cp -r "$plugin_dir"/src/. "$pkg/"
             mkdir -p "$pkg/services/$name"
             cp "$manifest" "$pkg/services/$name/biffo.plugin.json"
+            # The vendored commit sha, which the host reports as the plugin's
+            # reconcile status. Absent for a plugin with no provenance record.
+            if [ -f "$plugin_dir/.biffo-plugin-provenance.json" ]; then
+              cp "$plugin_dir/.biffo-plugin-provenance.json" "$pkg/services/$name/"
+            fi
             # admin_ingress's built UI shell (biffo-template#627/#632) is served
             # by this same Lambda, read from services/<name>/web-admin/dist via
             # BIFFO_PLUGINS_ROOT -- build it here (pnpm install and

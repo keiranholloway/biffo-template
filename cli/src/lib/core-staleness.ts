@@ -140,15 +140,28 @@ export function coreStalenessBody(finding: CoreStalenessFinding, runUrl: string)
   ].join('\n')
 }
 
+/**
+ * Whose open issue may stand in for a filing, in `gh issue list --json author`'s
+ * spelling: the `biffo-fleet` App, or the estate's human owner (of both the
+ * personal account and `tabsii-com`). Titles are predictable and anyone can open
+ * an issue on a public repo, so a title alone proves nothing.
+ */
+export const TRUSTED_ISSUE_AUTHORS: readonly string[] = ['app/biffo-fleet', 'keiranholloway']
+
+export interface OpenIssue {
+  title: string
+  author?: { login?: string } | null
+}
+
 export interface CoreIssueGh {
-  /** Titles of open issues in `repo`. Throws if the listing cannot be read. */
-  listOpenTitles(repo: string): string[]
+  /** Open issues in `repo`. Throws if the listing cannot be read. */
+  listOpenIssues(repo: string): OpenIssue[]
   create(repo: string, title: string, body: string): string
 }
 
 /**
- * File the instance's core-staleness issue unless one is already open.
- * An open one is left alone -- no comment, no new issue: the builder always
+ * File the instance's core-staleness issue unless a trusted author's is already
+ * open. An open one is left alone -- no comment, no new issue: the builder always
  * upgrades to the newest tag when it runs.
  */
 export function fileCoreStalenessIssue(
@@ -159,7 +172,10 @@ export function fileCoreStalenessIssue(
   gh: CoreIssueGh,
 ): { action: 'opened' | 'exists'; url?: string } {
   const title = coreStalenessTitle(instance)
-  if (gh.listOpenTitles(instanceRepo).includes(title)) return { action: 'exists' }
+  const exists = gh
+    .listOpenIssues(instanceRepo)
+    .some((i) => i.title === title && TRUSTED_ISSUE_AUTHORS.includes(i.author?.login ?? ''))
+  if (exists) return { action: 'exists' }
   return {
     action: 'opened',
     url: gh.create(instanceRepo, title, coreStalenessBody(finding, runUrl)),

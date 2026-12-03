@@ -18,7 +18,7 @@ SHA = "4724daac8a" + "0" * 30
 REPO_ROOT = Path(__file__).resolve().parents[3]
 # This package's sdist carries its tests without the repo around them.
 requires_repo = pytest.mark.skipif(
-    not (REPO_ROOT / "infra").is_dir(), reason="needs a biffo-template checkout"
+    not (REPO_ROOT / "core-manifest.json").is_file(), reason="needs a repo checkout"
 )
 
 

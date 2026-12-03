@@ -29,9 +29,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from biffo_plugin_sdk import acting_as_plugin
+from biffo_plugin_sdk.reconcile import has_reported_reconciled
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
-from starlette.routing import Mount
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from .discover import DeclaredRoute
@@ -128,6 +131,11 @@ class MountedPlugin:
     #: :func:`_normalize_bare_admin_paths` documents), so an import failure would
     #: silently change which gate answers an admin path.
     admin_app_load_failed: bool = False
+    #: ``True`` when the manifest declares ``reconcile``: the host then serves
+    #: ``GET /<name>/reconcile-status`` without a token.
+    reconcile_declared: bool = False
+    #: The plugin repo commit this copy was vendored from, or ``None``.
+    vendored_sha: str | None = None
 
 
 def _founder_token(headers: list[tuple[bytes, bytes]]) -> str:
@@ -336,6 +344,28 @@ def _load_failed(label: str) -> Callable:
     return unavailable
 
 
+def _reconcile_status(plugin: MountedPlugin, failures: dict[str, str]) -> Route:
+    """``GET /<name>/reconcile-status``: ``{"sha": ...}`` once the plugin has
+    reported a successful reconcile, 503 until then.
+
+    No token, because the fleet reads it without one; the API Gateway route in
+    front of it is unauthenticated too (``plugin-host.core.tf``). It discloses
+    only the vendored commit sha.
+    """
+
+    async def status(_request: Request) -> JSONResponse:
+        failed = plugin.name in failures or f"{plugin.name}/admin" in failures
+        if failed or not has_reported_reconciled(plugin.name):
+            detail = f"Plugin '{plugin.name}' has not reported a successful reconcile."
+        elif plugin.vendored_sha is None:
+            detail = f"Plugin '{plugin.name}' reconciled, but its vendored sha is not recorded."
+        else:
+            return JSONResponse({"sha": plugin.vendored_sha}, headers={"cache-control": "no-store"})
+        return JSONResponse({"detail": detail}, status_code=503)
+
+    return Route(f"/{plugin.name}/reconcile-status", status, methods=["GET"])
+
+
 def build_host(
     plugins: list[MountedPlugin],
     *,
@@ -364,6 +394,9 @@ def build_host(
     #: Filled in place during lifespan startup; read per request by _quarantine.
     failures: dict[str, str] = {}
     for p in plugins:
+        # Before the user mount, which would otherwise gate it.
+        if p.reconcile_declared:
+            routes.append(_reconcile_status(p, failures))
         # Admin app mount (if declared) — must come before user-facing mount so
         # /ideation/admin/* matches before /ideation/* (Starlette routes are
         # checked in order, and a Mount matches if the path starts with its prefix)

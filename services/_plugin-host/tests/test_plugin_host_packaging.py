@@ -89,10 +89,10 @@ def test_public_import_surface_is_importable() -> None:
 
 def test_sdk_dependency_pin_matches_the_version_the_host_actually_needs() -> None:
     """discover.py parses manifests through biffo_plugin_sdk.plugin.PluginManifest
-    (biffo-template#1517) — the >=1.4 floor in pyproject.toml's dependencies is
-    the SDK version where that model knows about user_ingress/admin_ingress and
-    extra="forbid" gates a typo loudly. A regression here would silently widen
-    what a published host wheel accepts as its SDK dependency.
+    (biffo-template#1517), and the host reads ``PluginManifest.reconcile`` and
+    ``biffo_plugin_sdk.reconcile`` (biffo-template#2572), which first exist in
+    SDK 1.10. A regression here would silently widen what a published host wheel
+    accepts as its SDK dependency.
     """
     project_root = Path(__file__).resolve().parent.parent
     with (project_root / "pyproject.toml").open("rb") as handle:
@@ -100,4 +100,4 @@ def test_sdk_dependency_pin_matches_the_version_the_host_actually_needs() -> Non
     deps = data["project"]["dependencies"]
     sdk_dep = next((d for d in deps if d.startswith("biffo-plugin-sdk")), None)
     assert sdk_dep is not None, "biffo-plugin-sdk dependency is missing"
-    assert ">=1.4" in sdk_dep and "<2.0" in sdk_dep, sdk_dep
+    assert ">=1.10" in sdk_dep and "<2.0" in sdk_dep, sdk_dep

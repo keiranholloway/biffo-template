@@ -28,6 +28,7 @@ from .plugin import (
     LegacyRequiredGroupWarning,
     PermissionRule,
     PluginManifest,
+    ReconcileDeclaration,
     RouteDef,
     SeedDeclaration,
     TableDefinition,
@@ -39,6 +40,7 @@ from .plugin import (
     load_manifest,
     register_plugin,
 )
+from .reconcile import report_reconciled
 
 # Re-exported for the shared plugin host (ADR-0021 §1a) to bind the acting-as-plugin
 # identity, and for callers/tests to reference the header name. Not in __all__ (a
@@ -83,6 +85,7 @@ __all__ = [
     "PluginConfigTransientError",
     "PluginManifest",
     "PrincipalCoreClient",
+    "ReconcileDeclaration",
     "RouteDef",
     "SchemaViolation",
     "SecretResolution",
@@ -105,6 +108,7 @@ __all__ = [
     "load_manifest",
     "plugin_config_env_names",
     "register_plugin",
+    "report_reconciled",
     "require_group",
     "resolve_secret",
     "resolve_setting",

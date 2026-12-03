@@ -102,7 +102,12 @@ REQUIRED_GROUP_OVERRIDE_CONFIG_NAME = "user_ingress_required_group"
 # this set for the same reason as its siblings (ADR-0021 §2, M2): a
 # malformed static-frontend declaration must drop only the UI mount, never the
 # plugin's API.
-_SALVAGEABLE_FIELDS = frozenset({"user_ingress", "admin_ingress", "user_frontend"})
+# ``reconcile`` too: a bad status URL must cost only the status route.
+_SALVAGEABLE_FIELDS = frozenset({"user_ingress", "admin_ingress", "user_frontend", "reconcile"})
+
+#: Written beside the manifest by ``biffo plugin install``/``upgrade``
+#: (``cli/src/lib/plugin-provenance.ts``) and packaged by the deploy workflow.
+PROVENANCE_FILENAME = ".biffo-plugin-provenance.json"
 
 
 @dataclass(frozen=True)
@@ -176,6 +181,26 @@ class DiscoveredPlugin:
     #: sake, not enforced anywhere yet — the shell is public by design (ADR-0021
     #: §2's "What required_group does and does not gate").
     user_frontend_required_group: str | None = None
+    #: ``True`` when the manifest declares ``reconcile``.
+    reconcile_declared: bool = False
+    #: The plugin repo commit this copy was vendored from, or None if unrecorded.
+    vendored_sha: str | None = None
+
+
+def _vendored_sha(plugin_dir: Path) -> str | None:
+    """The ``sha`` in the plugin's provenance record, or ``None`` (logged) when
+    there is no readable one. Never guessed."""
+    path = plugin_dir / PROVENANCE_FILENAME
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        _LOGGER.error("Plugin provenance %s is unreadable: %s", path, exc)
+        return None
+    sha = record.get("sha") if isinstance(record, dict) else None
+    if not isinstance(sha, str) or not sha:
+        _LOGGER.error("Plugin provenance %s records no sha.", path)
+        return None
+    return sha
 
 
 def _load_manifest_tolerant(manifest_path: Path) -> PluginManifest | None:
@@ -373,6 +398,8 @@ def discover_plugins(services_root: str | Path) -> list[DiscoveredPlugin]:
                 api_routes=declared,
                 user_frontend_dir=(manifest.user_frontend.dir if manifest.user_frontend else None),
                 user_frontend_required_group=frontend_required_group,
+                reconcile_declared=manifest.reconcile is not None,
+                vendored_sha=_vendored_sha(entry) if manifest.reconcile is not None else None,
             )
         )
     return found

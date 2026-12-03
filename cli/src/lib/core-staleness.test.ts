@@ -98,7 +98,7 @@ describe('core staleness issue filing', () => {
     const t = (pin: string) => {
       const create = vi.fn().mockReturnValue('url')
       fileCoreStalenessIssue('tabsii-platform', 'tabsii-com/tabsii-platform', finding(pin), 'run', {
-        listOpenTitles: () => [],
+        listOpenIssues: () => [],
         create,
       })
       return create.mock.calls[0]?.[1]
@@ -108,19 +108,38 @@ describe('core staleness issue filing', () => {
     expect(coreStalenessTitle('tabsii-platform')).toBe(t('0.383.0'))
   })
 
-  it('an open issue with that title: no create, no comment', () => {
-    const create = vi.fn()
-    const comment = vi.fn()
-    const gh = {
-      listOpenTitles: () => ['core staleness: tabsii-platform is behind biffo-template'],
-      create,
-      comment,
-    }
-    const r = fileCoreStalenessIssue('tabsii-platform', 'o/r', finding('0.371.0'), 'run', gh)
-    expect(r.action).toBe('exists')
-    expect(create).not.toHaveBeenCalled()
-    expect(comment).not.toHaveBeenCalled()
-  })
+  const titled = (login?: string) => [
+    {
+      title: 'core staleness: tabsii-platform is behind biffo-template',
+      author: login === undefined ? null : { login },
+    },
+  ]
+
+  it.each(['app/biffo-fleet', 'keiranholloway'])(
+    'an open issue with that title from %s: no create, no comment',
+    (login) => {
+      const create = vi.fn()
+      const comment = vi.fn()
+      const gh = { listOpenIssues: () => titled(login), create, comment }
+      const r = fileCoreStalenessIssue('tabsii-platform', 'o/r', finding('0.371.0'), 'run', gh)
+      expect(r.action).toBe('exists')
+      expect(create).not.toHaveBeenCalled()
+      expect(comment).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['stranger', 'biffo-fleet', 'app/github-actions', undefined])(
+    'a forged issue with that title (author %s) does not suppress the filing',
+    (login) => {
+      const create = vi.fn().mockReturnValue('url')
+      const r = fileCoreStalenessIssue('tabsii-platform', 'o/r', finding('0.371.0'), 'run', {
+        listOpenIssues: () => titled(login),
+        create,
+      })
+      expect(r).toEqual({ action: 'opened', url: 'url' })
+      expect(create).toHaveBeenCalledOnce()
+    },
+  )
 
   it('body carries pin, tag, PR count and the remedy', () => {
     const body = coreStalenessBody(finding('0.371.0'), 'RUN')

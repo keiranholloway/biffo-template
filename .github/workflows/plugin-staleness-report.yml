@@ -472,14 +472,26 @@ jobs:
           const gh = (args) =>
             execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()
           const result = lib.fileCoreStalenessIssue(instance, instanceRepo, JSON.parse(findingJson), runUrl, {
-            listOpenTitles: (repo) =>
+            listOpenIssues: (repo) =>
               JSON.parse(
-                gh(['issue', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json', 'title']),
-              ).map((i) => i.title),
+                gh(['issue', 'list', '--repo', repo, '--state', 'open', '--limit', '200', '--json', 'title,author']),
+              ),
             create: (repo, title, body) => gh(['issue', 'create', '--repo', repo, '--title', title, '--body', body]),
           })
           console.log(`${result.action} ${result.url ?? ''}`.trim())
           EOF
+
+          # Titles are predictable and anyone can open an issue on a public repo,
+          # so a title match only counts from a trusted author: the biffo-fleet
+          # App (`app/biffo-fleet` in `gh issue list --json author`; its
+          # author_association is NONE, so association cannot be the test) or
+          # the estate's owner. The core path applies the same pair
+          # (TRUSTED_ISSUE_AUTHORS in core-staleness.ts).
+          trusted_author='.author.login == "app/biffo-fleet" or .author.login == "keiranholloway"'
+          # The pre-#2076 originals in this repo (#2068/#2069/#2070) were filed
+          # with this workflow's own github.token, so that identity is trusted
+          # for retiring them, and only there.
+          trusted_original_author="${trusted_author} or .author.login == \"app/github-actions\""
 
           opened=0
           updated=0
@@ -599,8 +611,8 @@ jobs:
             # which is what lets one unreachable repo be reported and skipped
             # instead of silently ending the run mid-backlog.
             if ! existing=$(GH_TOKEN="$target_token" gh issue list --repo "$instance_repo" \
-                --state open --limit 100 --json number,title \
-                --jq "map(select(.title == \"${title}\")) | .[0].number // empty"); then
+                --state open --limit 100 --json number,title,author \
+                --jq "map(select(.title == \"${title}\" and (${trusted_author}))) | .[0].number // empty"); then
               echo "::error title=plugin-staleness: cannot read ${instance_repo}'s issues::gh issue list failed, so the dedup check could not run. Refusing to file blind -- a create without a working dedup opens a duplicate on every scheduled run." >&2
               failed=$((failed + 1))
               continue
@@ -636,8 +648,8 @@ jobs:
             # wrongly-filed originals is gone this matches nothing and costs
             # one list call per finding.
             if ! stale_here=$(GH_TOKEN="$TOKEN_KEIRANHOLLOWAY" gh issue list --repo "$GITHUB_REPOSITORY" \
-                --state open --limit 100 --json number,title \
-                --jq "map(select(.title == \"${title}\")) | .[0].number // empty"); then
+                --state open --limit 100 --json number,title,author \
+                --jq "map(select(.title == \"${title}\" and (${trusted_original_author}))) | .[0].number // empty"); then
               echo "::warning title=plugin-staleness: could not check for a superseded original::Filed ${filed_url}, but could not list ${GITHUB_REPOSITORY}'s issues to retire any pre-#2076 copy of it." >&2
               stale_here=''
             fi

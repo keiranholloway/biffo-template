@@ -26,11 +26,11 @@
 # findings record and the `gh` argv -- the owner parse, the token selection,
 # the dedup, the fail-closed paths -- is the real shipped code.
 #
-# Two seams are substituted, both unavoidable and both narrow:
+# The seams substituted, all unavoidable and narrow:
 #   1. `${{ steps.check.outputs.findings }}` is a GitHub expression, not
 #      shell; it is replaced with a path to this test's fixture.
-#   2. `gh` is a stub on PATH. Nothing else is mocked -- `node` is the real
-#      node, which is why this guard is wired into ci.yml's js job rather
+#   2. `gh` is a stub on PATH; it applies the step's own `--jq` with real jq.
+#      Nothing else is mocked -- `node` is the real node, which is why this guard is wired into ci.yml's js job rather
 #      than left to guard-self-test-wiring.sh's python-job sweep.
 #
 # The extracted step runs under bash with errexit on, because that is
@@ -55,6 +55,11 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 workflow="$here/.github/workflows/plugin-staleness-report.yml"
 [ -f "$workflow" ] || { echo "FAIL: no $workflow" >&2; exit 1; }
+
+command -v jq >/dev/null 2>&1 || {
+  echo "FAIL: jq is required -- the gh stub runs the step's real --jq filters against fixture issues" >&2
+  exit 1
+}
 
 command -v node >/dev/null 2>&1 || {
   echo "FAIL: node is required -- this guard runs the step's real JSON parsing, not a stub of it" >&2
@@ -125,16 +130,27 @@ esac
 printf '%s\t%s\n' "$label" "$*" >> "$GH_LOG"
 
 repo=''
+filter=''
 prev=''
 for a in "$@"; do
   [ "$prev" = '--repo' ] && repo="$a"
+  [ "$prev" = '--jq' ] && filter="$a"
   prev="$a"
 done
 
 case "$1 $2" in
   'issue list')
+    # One open issue in FAKE_OPEN_IN, by FAKE_OPEN_AUTHOR. The caller's own
+    # --jq runs over it, so the shipped title and author filter is what decides.
+    json='[]'
     if [ -n "${FAKE_OPEN_IN:-}" ] && [ "$repo" = "$FAKE_OPEN_IN" ]; then
-      echo "${FAKE_OPEN_NUMBER:-7}"
+      json=$(jq -n --argjson n "${FAKE_OPEN_NUMBER:-7}" --arg t "$FAKE_OPEN_TITLE" \
+        --arg a "$FAKE_OPEN_AUTHOR" '[{number: $n, title: $t, author: {login: $a}}]')
+    fi
+    if [ -n "$filter" ]; then
+      printf '%s' "$json" | jq -r "$filter"
+    else
+      printf '%s\n' "$json"
     fi
     ;;
   'issue create') echo "https://github.com/${repo}/issues/101" ;;
@@ -148,18 +164,21 @@ chmod +x "$work/bin/gh"
 run_step() {
   GH_LOG="$work/gh.log"; : > "$GH_LOG"
   rc=0
-  env -u GH_TOKEN \
+  # From the repo root: the step resolves the CLI it runs from `pwd`.
+  (cd "$here" && env -u GH_TOKEN \
     PATH="$work/bin:$PATH" \
     GH_LOG="$GH_LOG" \
     RUNNER_TEMP="$work" \
     FAKE_OPEN_IN="${FAKE_OPEN_IN:-}" \
     FAKE_OPEN_NUMBER="${FAKE_OPEN_NUMBER:-}" \
+    FAKE_OPEN_TITLE="${FAKE_OPEN_TITLE:-$PLUGIN_TITLE}" \
+    FAKE_OPEN_AUTHOR="${FAKE_OPEN_AUTHOR:-app/github-actions}" \
     GITHUB_REPOSITORY="$DETECTOR" \
     GITHUB_SERVER_URL="https://github.com" \
     GITHUB_RUN_ID="12345" \
     TOKEN_KEIRANHOLLOWAY="tok-keiranholloway" \
     TOKEN_TABSII_COM="tok-tabsii-com" \
-    "$work/step.run.sh" > "$work/out.txt" 2>&1 || rc=$?
+    "$work/step.run.sh") > "$work/out.txt" 2>&1 || rc=$?
   return "$rc"
 }
 
@@ -169,6 +188,10 @@ finding() {
   printf '{"instance":"%s","instanceRepo":%s,"name":"%s","status":"behind","detail":"3 commits behind","source":"https://github.com/keiranholloway/biffo-plugin-%s.git"}\n' \
     "$1" "$2" "$3" "$3"
 }
+
+PLUGIN_TITLE='plugin staleness: biffo-platform/idea-scout is behind biffo-plugin-idea-scout'
+CORE_TITLE='core staleness: biffo-platform is behind biffo-template'
+INSTANCE='keiranholloway/biffo-platform'
 
 fails=0
 check() {
@@ -225,6 +248,61 @@ check "still filed the real issue in the instance repo" \
   "$(logged 'issue create --repo keiranholloway/biffo-platform' && echo 0 || echo 1)"
 
 # ==================================================================== case 5
+# Titles are predictable and anyone can open an issue on a public repo, so a
+# title match alone must neither suppress a filing nor get an issue closed.
+# open_issue <repo> <author> [title]; the step then runs against one finding.
+open_issue() {
+  FAKE_OPEN_IN="$1" FAKE_OPEN_AUTHOR="$2" FAKE_OPEN_TITLE="${3:-}" FAKE_OPEN_NUMBER=55
+  run_step || {
+    echo "FAIL: step exited non-zero with an open issue by $2 in $1" >&2
+    cat "$work/out.txt" >&2; exit 1
+  }
+  FAKE_OPEN_IN='' FAKE_OPEN_AUTHOR='' FAKE_OPEN_TITLE='' FAKE_OPEN_NUMBER=''
+}
+untouched() { grep -qE 'issue (comment|close) 55 ' "$work/gh.log" && echo 1 || echo 0; }
+
+echo "case: plugin path -- a forged issue in the instance does not suppress the filing"
+finding biffo-platform "\"$INSTANCE\"" idea-scout > "$work/findings.jsonl"
+for author in stranger app/github-actions; do
+  open_issue "$INSTANCE" "$author"
+  check "$author: the real issue is still created" \
+    "$(logged "issue create --repo $INSTANCE" && echo 0 || echo 1)"
+  check "$author: that issue is neither commented on nor closed" "$(untouched)"
+done
+for author in app/biffo-fleet keiranholloway; do
+  open_issue "$INSTANCE" "$author"
+  check "$author: treated as existing (commented on)" \
+    "$(logged "issue comment 55 --repo $INSTANCE" && echo 0 || echo 1)"
+  check "$author: no second issue is created" \
+    "$(logged 'issue create' && echo 1 || echo 0)"
+done
+
+echo "case: core path -- a forged issue in the instance does not suppress the filing"
+printf '{"instance":"biffo-platform","instanceRepo":"%s","kind":"core","name":"biffo-template","status":"behind","detail":"behind"}\n' \
+  "$INSTANCE" > "$work/findings.jsonl"
+open_issue "$INSTANCE" stranger "$CORE_TITLE"
+check "stranger: the real issue is still created" \
+  "$(logged "issue create --repo $INSTANCE --title $CORE_TITLE" && echo 0 || echo 1)"
+check "stranger: that issue is neither commented on nor closed" "$(untouched)"
+for author in app/biffo-fleet keiranholloway; do
+  open_issue "$INSTANCE" "$author" "$CORE_TITLE"
+  check "$author: treated as existing (nothing created)" \
+    "$(logged 'issue create' && echo 1 || echo 0)"
+done
+
+echo "case: superseded original -- only a trusted author's is closed"
+finding biffo-platform "\"$INSTANCE\"" idea-scout > "$work/findings.jsonl"
+open_issue "$DETECTOR" stranger
+check "stranger: that issue is neither commented on nor closed" "$(untouched)"
+check "stranger: the real issue is still created" \
+  "$(logged "issue create --repo $INSTANCE" && echo 0 || echo 1)"
+for author in app/github-actions app/biffo-fleet keiranholloway; do
+  open_issue "$DETECTOR" "$author"
+  check "$author: the original is retired" \
+    "$(logged "issue close 55 --repo $DETECTOR" && echo 0 || echo 1)"
+done
+
+# ==================================================================== case 6
 echo "case: a finding with no target repo fails the run instead of filing here"
 finding biffo-platform 'null' idea-scout > "$work/findings.jsonl"
 FAKE_OPEN_IN='' FAKE_OPEN_NUMBER='' run_step && {
@@ -235,7 +313,7 @@ check "no issue is created anywhere" \
 check "says why it refused" \
   "$(grep -q 'no target repo' "$work/out.txt" && echo 0 || echo 1)"
 
-# ==================================================================== case 6
+# ==================================================================== case 7
 echo "case: an owner with no minted token fails the run instead of filing here"
 finding other-thing '"some-other-org/other-thing"' idea-scout > "$work/findings.jsonl"
 FAKE_OPEN_IN='' FAKE_OPEN_NUMBER='' run_step && {
@@ -246,7 +324,7 @@ check "no issue is created anywhere" \
 check "names the unreachable owner" \
   "$(grep -q 'some-other-org' "$work/out.txt" && echo 0 || echo 1)"
 
-# ==================================================================== case 7
+# ==================================================================== case 8
 # The filing step above can only file into the right repo if `instanceRepo`
 # actually arrives in the findings record. That is produced two steps
 # earlier, so the chain is closed here rather than assumed: the check step's
@@ -266,7 +344,7 @@ check "tagger emits the instance's full slug as instanceRepo" \
 check "tagger still emits the bare instance name for display" \
   "$(printf '%s' "$tagged" | grep -q '"instance":"biffo-platform"' && echo 0 || echo 1)"
 
-# ==================================================================== case 8
+# ==================================================================== case 9
 # And the slug only reaches the check step if discovery writes it. The loop
 # that builds instances.txt is extracted and RUN against a fixture estate --
 # a grep would not do here: the first draft of this case grepped the

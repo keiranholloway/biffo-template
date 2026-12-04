@@ -277,18 +277,26 @@ for author in app/biffo-fleet keiranholloway; do
     "$(logged 'issue create' && echo 1 || echo 0)"
 done
 
-echo "case: core path -- a forged issue in the instance does not suppress the filing"
-printf '{"instance":"biffo-platform","instanceRepo":"%s","kind":"core","name":"biffo-template","status":"behind","detail":"behind"}\n' \
-  "$INSTANCE" > "$work/findings.jsonl"
-open_issue "$INSTANCE" stranger "$CORE_TITLE"
-check "stranger: the real issue is still created" \
-  "$(logged "issue create --repo $INSTANCE --title $CORE_TITLE" && echo 0 || echo 1)"
-check "stranger: that issue is neither commented on nor closed" "$(untouched)"
-for author in app/biffo-fleet keiranholloway; do
-  open_issue "$INSTANCE" "$author" "$CORE_TITLE"
-  check "$author: treated as existing (nothing created)" \
-    "$(logged 'issue create' && echo 1 || echo 0)"
-done
+# The core path runs the template's own CLI source through tsx. `cli/` is
+# "released" in core-manifest.json and never distributed into an instance, so
+# there it is skipped by name; every other case still runs. Keyed on `cli/`,
+# not on tsx, so a template checkout without `pnpm install` still fails.
+if [ ! -d "$here/cli" ]; then
+  echo "SKIP case: core path -- $here/cli is absent (an instance, not the template)"
+else
+  echo "case: core path -- a forged issue in the instance does not suppress the filing"
+  printf '{"instance":"biffo-platform","instanceRepo":"%s","kind":"core","name":"biffo-template","status":"behind","detail":"behind"}\n' \
+    "$INSTANCE" > "$work/findings.jsonl"
+  open_issue "$INSTANCE" stranger "$CORE_TITLE"
+  check "stranger: the real issue is still created" \
+    "$(logged "issue create --repo $INSTANCE --title $CORE_TITLE" && echo 0 || echo 1)"
+  check "stranger: that issue is neither commented on nor closed" "$(untouched)"
+  for author in app/biffo-fleet keiranholloway; do
+    open_issue "$INSTANCE" "$author" "$CORE_TITLE"
+    check "$author: treated as existing (nothing created)" \
+      "$(logged 'issue create' && echo 1 || echo 0)"
+  done
+fi
 
 echo "case: superseded original -- only a trusted author's is closed"
 finding biffo-platform "\"$INSTANCE\"" idea-scout > "$work/findings.jsonl"

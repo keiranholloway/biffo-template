@@ -650,8 +650,9 @@ jobs:
         run: uv sync --all-groups --locked
       # The plugin skeleton's uv.lock is invisible to root CI, so it silently
       # lags the published biffo-plugin-sdk (biffo-template#2064, #1524). Fails
-      # when the lock is behind the newest sdk-v* tag; warns when the SDK source
-      # version is ahead of any published tag. Needs the full tag history above.
+      # when the lock is behind the newest version on PyPI, or PyPI cannot be
+      # read; warns when an sdk-v* tag still awaits publish approval, or the SDK
+      # source version is ahead of any tag. Needs the full tag history above.
       #
       # TEMPLATE-ONLY: `sdk-v*` tags exist only in biffo-template, so in an
       # instance this step fails with "no sdk-v* tags found". Instances carry

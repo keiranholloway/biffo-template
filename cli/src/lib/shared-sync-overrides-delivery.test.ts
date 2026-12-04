@@ -139,7 +139,7 @@ describe('apply_overrides_floor', () => {
     const { code, stdout } = run(target, canonical)
 
     expect(code).toBe(0)
-    const applied = stdout.trim().split(' ').sort()
+    const applied = stdout.trim().split('\n').sort()
     expect(applied).toEqual(['nanoid@<3.3.17', 'sharp@<0.35.0'].sort())
     const written = JSON.parse(readFileSync(target, 'utf8'))
     expect(written.pnpm.overrides['nanoid@<3.3.17']).toBe('>=3.3.17 <4')
@@ -171,7 +171,7 @@ describe('apply_overrides_floor', () => {
 
     expect(code).toBe(0)
     // sharp already present -> not touched. Only the truly missing keys ship.
-    expect(stdout.trim().split(' ').sort()).toEqual(['nanoid@<3.3.17', 'postcss@<8.5.18'].sort())
+    expect(stdout.trim().split('\n').sort()).toEqual(['nanoid@<3.3.17', 'postcss@<8.5.18'].sort())
     const written = JSON.parse(readFileSync(target, 'utf8'))
     expect(written.pnpm.overrides['sharp@<0.35.0']).toBe('^0.35.0')
   })

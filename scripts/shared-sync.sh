@@ -484,8 +484,15 @@ console.log(JSON.stringify(canon(cur)));
 ' "$1"
 }
 
+# Joins the newline-separated override keys on stdin with $1, for display. A
+# `pnpm.overrides` key may contain a space (`cross-spawn@>=7.0.0 <7.1.0`), so
+# keys are carried one per line and never word-split.
+join_keys() {
+  awk -v sep="$1" 'NR > 1 { printf "%s", sep } { printf "%s", $0 }'
+}
+
 # Drift of a target package.json (stdin) against the canonical copy ($1):
-# prints `missing <keys>` and `superseded <keys>` lines. Superseded = a
+# prints one `missing <key>` or `superseded <key>` line per key. Superseded = a
 # `pkg@<X` key the canonical lacks, for a package the canonical carries as
 # `pkg@<Y` with Y > X (mirrors apply_overrides_floor). Exits 3 on bad JSON.
 overrides_drift() {
@@ -514,8 +521,8 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
       const p = parse(k)
       return p && cp.some((c) => c.name === p.name && gt(c.ver, p.ver))
     })
-    console.log("missing " + missing.join(" "))
-    console.log("superseded " + superseded.join(" "))
+    for (const k of missing) console.log("missing " + k)
+    for (const k of superseded) console.log("superseded " + k)
   } catch (e) {
     process.exit(3)
   }
@@ -555,7 +562,7 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
 # `keyMustBeUniformNote` ("confidence the JSON write does not produce a
 # reformatter diff") made structural rather than merely tested.
 #
-# Prints the applied keys (space-separated) on success with something to
+# Prints the applied keys (one per line) on success with something to
 # apply, or nothing when the floor was already met -- both exit 0. Exits 1
 # and writes nothing when it cannot be sure: `$1`/`$2` do not parse as JSON,
 # or `$1` has no literal `"overrides": {` line to anchor the insert on. A
@@ -685,7 +692,7 @@ apply_overrides_floor() {
   }
 
   fs.writeFileSync(target, out)
-  console.log(missing.concat(superseded.map((k) => "-" + k)).join(" "))
+  console.log(missing.concat(superseded.map((k) => "-" + k)).join("\n"))
 ' "$1" "$2"
 }
 
@@ -1084,8 +1091,8 @@ diff_files() {
       _drift=$(printf '%s' "$remote" | overrides_drift "$TEMPLATE_ROOT/$canonical" 2>/dev/null) || _drift=""
       missing=$(printf '%s\n' "$_drift" | sed -n 's/^missing //p')
       _sup=$(printf '%s\n' "$_drift" | sed -n 's/^superseded //p')
-      [ -n "$_sup" ] && printf ' %s(overrides-superseded:%s)' "$target" "$(printf '%s' "$_sup" | tr ' ' ',')"
-      [ -n "$missing" ] && printf ' %s(overrides:%s)' "$target" "$(printf '%s' "$missing" | tr ' ' ',')"
+      [ -n "$_sup" ] && printf ' %s(overrides-superseded:%s)' "$target" "$(printf '%s' "$_sup" | join_keys ,)"
+      [ -n "$missing" ] && printf ' %s(overrides:%s)' "$target" "$(printf '%s' "$missing" | join_keys ,)"
     done)"
   fi
   echo "$out"
@@ -1838,8 +1845,7 @@ if [ -n "$DELIVER" ]; then
         printf 'failed\n' >> "$dfailed"
         continue
       }
-      missing=$(printf '%s\n' "$_drift" | sed -n 's/^missing //p')
-      missing="$missing$(printf '%s\n' "$_drift" | sed -n 's/^superseded //p')"
+      missing=$(printf '%s\n' "$_drift" | sed -n -e 's/^missing //p' -e 's/^superseded //p' | join_keys ', ')
       if [ -z "$missing" ]; then
         printf '    %-24s floor already met -- nothing to deliver\n' "$label"
         continue
@@ -1873,7 +1879,7 @@ if [ -n "$DELIVER" ]; then
           "$label" "$missing"
         printf 'failed\n' >> "$dfailed"
       else
-        printf '    \033[33mWOULD DELIVER\033[0m         %-24s %s\n' "$label" "$applied"
+        printf '    \033[33mWOULD DELIVER\033[0m         %-24s %s\n' "$label" "$(printf '%s' "$applied" | join_keys ', ')"
         printf 'would-deliver\n' >> "$dverdicts"
       fi
       wt_log remove-deliver-dryrun "$label" "$wt"
@@ -3090,7 +3096,7 @@ if [ -n "$CHECK" ]; then
       floor=$(node -e "
         const fs=require('fs');
         try{const o=JSON.parse(fs.readFileSync('$canonical','utf8')).pnpm?.overrides||{};
-        console.log(Object.keys(o).join(' '))}catch(e){process.exit(3)}" 2>/dev/null) || {
+        console.log(Object.keys(o).join('\\n'))}catch(e){process.exit(3)}" 2>/dev/null) || {
         printf '  \033[31m%-12s\033[0m %s\n' 'unreadable' "$canonical"
         printf 'unreadable\n' >> "$ofindings"
         continue
@@ -3102,30 +3108,29 @@ if [ -n "$CHECK" ]; then
         # origin/<base>, never the working tree: a stale clone reads as estate
         # drift, and this check exists to be believed.
         have=$(git -C "$d" show "origin/$base:$target" 2>/dev/null) || continue
-        keys=$(printf '%s' "$have" | node -e "
-          let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
-          try{const o=JSON.parse(s).pnpm?.overrides||{};console.log(Object.keys(o).join(' '))}
-          catch(e){process.exit(3)}})" 2>/dev/null) || {
+        # Keys are compared as whole strings inside `overrides_drift`, never
+        # as shell words: a key may contain a space.
+        _drift=$(printf '%s' "$have" | overrides_drift "$canonical" 2>/dev/null) &&
+          n=$(printf '%s' "$have" | node -e "
+            let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+            try{console.log(Object.keys(JSON.parse(s).pnpm?.overrides||{}).length)}
+            catch(e){process.exit(3)}})" 2>/dev/null) || {
           printf '    \033[31m%-12s\033[0m %-24s package.json did not parse\n' 'unreadable' "$label"
           printf 'unreadable\n' >> "$ofindings"
           continue
         }
-        missing=''
-        for k in $floor; do
-          case " $keys " in *" $k "*) ;; *) missing="$missing $k" ;; esac
-        done
-        superseded=$(printf '%s' "$have" | overrides_drift "$canonical" 2>/dev/null | sed -n 's/^superseded //p')
+        missing=$(printf '%s\n' "$_drift" | sed -n 's/^missing //p' | join_keys ', ')
+        superseded=$(printf '%s\n' "$_drift" | sed -n 's/^superseded //p' | join_keys ', ')
         if [ -n "$superseded" ]; then
-          printf '    \033[31m%-12s\033[0m %-24s superseded (canonical key wins):%s\n' 'SUPERSEDED' "$label" "$superseded"
+          printf '    \033[31m%-12s\033[0m %-24s superseded (canonical key wins): %s\n' 'SUPERSEDED' "$label" "$superseded"
           printf 'missing\n' >> "$ofindings"
         fi
         if [ -n "$missing" ]; then
-          printf '    \033[31m%-12s\033[0m %-24s missing:%s\n' 'MISSING' "$label" "$missing"
+          printf '    \033[31m%-12s\033[0m %-24s missing: %s\n' 'MISSING' "$label" "$missing"
           printf 'missing\n' >> "$ofindings"
         elif [ -n "$superseded" ]; then
           :
         else
-          n=$(printf '%s' "$keys" | wc -w | tr -d ' ')
           printf '    %-12s %-24s %s override(s), floor met\n' 'ok' "$label" "$n"
         fi
       done

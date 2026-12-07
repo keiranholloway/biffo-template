@@ -136,9 +136,9 @@ app.include_router(internal_agents.router, prefix="/api/v1")
 app.include_router(internal_media_generations.router, prefix="/api/v1")
 app.include_router(internal_plugin_storage.router, prefix="/api/v1")
 app.include_router(internal_agent_chat.router, prefix="/api/v1")
-# Internal service-only plugin config read (ADR-0009): a plugin reads its own
-# admin-set config row from plugin_chat_agents, scoped by SigV4 identity alone,
-# under /api/v1/internal/plugins/me/config/{role}.
+# Internal service-only plugin config (ADR-0009): a plugin reads, seeds, and
+# updates the model/prompt of its own plugin_chat_agents rows, scoped by SigV4
+# identity alone, under /api/v1/internal/plugins/me/config.
 app.include_router(internal_plugin_config.router, prefix="/api/v1")
 # Internal service-only plugin workflow declaration (ADR-0009, issue #1593): a
 # plugin upserts its own orchestration WorkflowDefinition rows, scoped by SigV4

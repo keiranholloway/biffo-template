@@ -15,7 +15,7 @@ tenant is a 404, never visible.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...database import get_db
@@ -23,6 +23,7 @@ from ...dependencies import require_admin
 from ...middleware.auth import AuthenticatedUser
 from ...models.plugin_chat_agent import PluginChatAgent
 from ...models.plugin_chat_agent_history import PluginChatAgentHistory
+from ...plugin_chat_agent_edits import lock_agent_for_edit, record_history
 from ...schemas.plugin_chat_agent import (
     CreatePluginChatAgentRequest,
     PluginChatAgentHistoryResponse,
@@ -144,12 +145,8 @@ async def update_plugin_chat_agent(
     db: AsyncSession = Depends(get_db),
 ) -> PluginChatAgentResponse:
     """Update a chat agent (full replace of mutable fields; agent_key/plugin_name cannot change)."""
-    row = await db.scalar(
-        select(PluginChatAgent).where(
-            PluginChatAgent.tenant_id == caller.tenant_id,
-            PluginChatAgent.plugin_name == plugin_name,
-            PluginChatAgent.agent_key == agent_key,
-        )
+    row = await lock_agent_for_edit(
+        db, tenant_id=caller.tenant_id, plugin_name=plugin_name, agent_key=agent_key
     )
     if row is None:
         raise _not_found()
@@ -168,35 +165,9 @@ async def update_plugin_chat_agent(
     )
 
     if changed:
-        # Determine the next version number for this agent.
-        max_version_result = await db.scalar(
-            select(func.max(PluginChatAgentHistory.version)).where(
-                PluginChatAgentHistory.tenant_id == caller.tenant_id,
-                PluginChatAgentHistory.plugin_chat_agent_id == row.id,
-            )
-        )
-        next_version = (max_version_result or 0) + 1
-
         # Record the previous values in history before mutating the row.
         changed_by = caller.email if caller.email else caller.sub
-        history = PluginChatAgentHistory(
-            tenant_id=caller.tenant_id,
-            plugin_chat_agent_id=row.id,
-            plugin_name=row.plugin_name,
-            agent_key=row.agent_key,
-            version=next_version,
-            agent_name=row.agent_name,
-            role=row.role,
-            system_prompt=row.system_prompt,
-            model=row.model,
-            required_group=row.required_group,
-            active=row.active,
-            max_history_messages=row.max_history_messages,
-            max_output_tokens=row.max_output_tokens,
-            timeout_seconds=row.timeout_seconds,
-            changed_by=changed_by,
-        )
-        db.add(history)
+        await record_history(db, row, changed_by=changed_by)
 
     # Update the row with new values.
     row.agent_name = body.agent_name

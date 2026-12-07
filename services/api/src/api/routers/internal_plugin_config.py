@@ -1,4 +1,4 @@
-"""Internal, SigV4-only read for a plugin's own admin-set config (ADR-0009).
+"""Internal, SigV4-only access to a plugin's own admin-set config (ADR-0009).
 
 GET /api/v1/internal/plugins/me/config/{role} — a plugin reads one of its own
 plugin_chat_agents rows (by role, e.g. "analyst"), scoped to its own verified
@@ -14,6 +14,13 @@ caller's own active rows (optionally filtered by ?role=), for a founder-facing
 picker (e.g. "which challenger personas are active") that needs more than one
 row, not a single by-role lookup. Same identity/auth scoping as above.
 
+POST /api/v1/internal/plugins/me/config/seed — insert-if-absent; never touches
+an existing row.
+
+PUT /api/v1/internal/plugins/me/config/{agent_key} — change the model and/or
+system prompt of one of the caller's own existing rows, active or not. Nothing
+else can be altered; see UpdateOwnPluginChatAgentRequest for the accepted body.
+
 Single-tenant deployment (ADR-0001): tenant_id is hardcoded "default", matching
 ServicePrincipal's own default — not a generic multi-tenant lookup.
 """
@@ -28,10 +35,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..database import get_db
 from ..middleware.service_auth import ServicePrincipal, require_service_principal
 from ..models.plugin_chat_agent import PluginChatAgent
+from ..plugin_chat_agent_edits import lock_agent_for_edit, record_history
 from ..schemas.plugin_chat_agent import (
     PluginChatAgentResponse,
     SeedPluginChatAgentRequest,
     SeedPluginChatAgentResponse,
+    UpdateOwnPluginChatAgentRequest,
 )
 
 router = APIRouter(prefix="/internal/plugins/me/config", tags=["internal:plugins"])
@@ -143,14 +152,15 @@ async def seed_config(
     — and this route runs on *every* cold start, so DO UPDATE would revert an
     operator's edited prompt to the plugin's built-in constant continuously and
     invisibly. A plugin that wants new built-in prompt text to take effect
-    changes it where the change is auditable (an admin edit, or a DDL-import
-    module), not by having a Lambda boot overwrite live config. Nothing in the
+    changes it where the change is auditable (an admin edit, a DDL-import
+    module, or an explicit :func:`update_own_config` call, which records
+    history), not by having the seed overwrite live config. Nothing in the
     row records whether its current values came from an admin or from an older
     build, so "the plugin owns its own rows" is not a distinction this route can
     make safely.
 
-    Does not create PluginChatAgentHistory rows. History records *admin edits*;
-    a seed-created row is the row's origin, not a change to it.
+    Does not create PluginChatAgentHistory rows. History records *edits*; a
+    seed-created row is the row's origin, not a change to it.
 
     Args:
         definitions: List of role definitions to seed. Each must include all
@@ -216,3 +226,42 @@ async def seed_config(
 
     await db.flush()
     return results
+
+
+@router.put("/{agent_key}", response_model=PluginChatAgentResponse)
+async def update_own_config(
+    agent_key: str,
+    body: UpdateOwnPluginChatAgentRequest,
+    principal: ServicePrincipal = Depends(require_service_principal),
+    db: AsyncSession = Depends(get_db),
+) -> PluginChatAgentResponse:
+    """Change the model and/or system prompt of one of the caller's own rows.
+
+    Authenticated by the plugin's service principal alone; no user token. The
+    accepted body is documented on ``UpdateOwnPluginChatAgentRequest``: only
+    ``model`` and ``system_prompt`` are applied, everything else is ignored.
+
+    Applies to inactive rows too, and leaves them inactive. Never creates a row:
+    an ``agent_key`` the caller's plugin does not own, whether unknown or another
+    plugin's, is a 404 and nothing is written.
+
+    A change records the previous values in the row's history, attributed to
+    ``system:<plugin>``, so an admin's replaced prompt is not lost. Sending the
+    stored values again writes nothing.
+    """
+    plugin_name = _own_plugin_name(principal)
+    row = await lock_agent_for_edit(
+        db, tenant_id=principal.tenant_id, plugin_name=plugin_name, agent_key=agent_key
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    model = body.model if body.model is not None else row.model
+    system_prompt = body.system_prompt if body.system_prompt is not None else row.system_prompt
+    if (model, system_prompt) != (row.model, row.system_prompt):
+        await record_history(db, row, changed_by=f"system:{plugin_name}")
+        row.model = model
+        row.system_prompt = system_prompt
+        await db.flush()
+        await db.refresh(row)
+    return PluginChatAgentResponse.model_validate(row)

@@ -23,7 +23,7 @@ accepts — is what the mirror exists to prevent, and it does not occur.
 from __future__ import annotations
 
 import ast
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text
@@ -266,6 +266,33 @@ class OwnerScopedServiceAccess(BaseModel):
         return value
 
 
+class PluginServiceAccess(BaseModel):
+    """Lets the owning plugin's service principal maintain a table with no user.
+
+    For rows the plugin itself is responsible for, such as a model catalog it
+    seeds and reconciles at startup, when there is no user token to present. Core
+    mounts the granted operations under
+    ``/api/v1/internal/plugins/me/tables/<table>`` (SigV4 only).
+
+    There is deliberately no principal list: the only caller admitted is
+    ``system:<name>`` of the manifest that declares the table, so one plugin can
+    never grant itself, or another, access to rows it does not own. Independent
+    of ``permissions``, which still governs every user-token route. Default-deny:
+    absent means no such access, and ``delete`` cannot be granted.
+
+    Like ``owner_scoped_service``, only Core reads this; the SDK and CLI table
+    models ignore it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    operations: list[Literal["list", "create", "update"]] = Field(
+        min_length=1,
+        description="Which operations the owning plugin's service principal may "
+        "perform. Empty is rejected — an opt-in that grants nothing is dead config.",
+    )
+
+
 # Shared auto-column definitions — kept in sync with TenantScopedModel in base.py.
 # If TenantScopedModel gains a new column, update this list too.
 _AUTO_COLUMNS: list[ColumnDefinition] = [
@@ -309,6 +336,12 @@ class PluginTableDefinition(BaseModel):
         description="Opt this table into service-auth, owner-scoped access for its "
         "owning module's Lambda (ADR-0017 §5). Independent of `permissions`; a table "
         "may be CRUD-closed to tenants yet managed here by its owner.",
+    )
+    plugin_service_access: PluginServiceAccess | None = Field(
+        default=None,
+        description="Opt this table into list/create/update by the owning plugin's "
+        "service principal with no user token. Independent of `permissions`. May not "
+        "be combined with `owner_scoped_service`.",
     )
 
     @model_validator(mode="before")
@@ -355,6 +388,14 @@ class PluginTableDefinition(BaseModel):
                         f"Index '{idx.name}' references unknown column '{col}'. "
                         f"Valid columns: {valid_cols}"
                     )
+
+        # The service grant is not owner-scoped, so on a founder-owned table it
+        # would expose and rewrite every owner's rows with no founder at all.
+        if self.plugin_service_access is not None and self.owner_scoped_service is not None:
+            raise ValueError(
+                "plugin_service_access may not be combined with owner_scoped_service: "
+                "owner-scoped rows are only reachable on behalf of their owner (ADR-0017 §5)."
+            )
 
         # The owner-scope column must be a real, non-auto column: scoping on a
         # missing column would fail-open (no filter) and scoping on tenant_id/id

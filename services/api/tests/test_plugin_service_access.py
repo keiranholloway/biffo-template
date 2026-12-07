@@ -321,3 +321,39 @@ def test_the_grant_cannot_be_put_on_an_owner_scoped_table():
                 plugin_service_access={"operations": ["list"]},
             )
         )
+
+
+@pytest.mark.parametrize(
+    "broken_table",
+    [
+        pytest.param(
+            _table(plugin_service_access={"operations": ["delete"]}), id="invalid-manifest"
+        ),
+        pytest.param(
+            _table(name=_CATALOG, plugin_service_access={"operations": ["list"]}),
+            id="table-owned-by-another-plugin",
+        ),
+    ],
+)
+def test_a_broken_plugin_is_skipped_and_the_others_are_still_served(broken_table):
+    # "demo" claims its table names first, so the collision case really collides.
+    build_plugin_service_router([copy.deepcopy(_MANIFEST)])
+    broken = {"name": "broken", "tables": [broken_table]}
+
+    app = FastAPI()
+    app.include_router(build_plugin_service_router([broken, copy.deepcopy(_MANIFEST)]))
+
+    # Exactly demo's routes, once each: nothing mounted for the broken plugin.
+    operations = [
+        (path, method, op["tags"])
+        for path, methods in app.openapi()["paths"].items()
+        for method, op in methods.items()
+    ]
+    assert sorted((path, method) for path, method, _ in operations) == [
+        (f"/internal/plugins/me/tables/{_LIST_ONLY}", "get"),
+        (f"/internal/plugins/me/tables/{_CATALOG}", "get"),
+        (f"/internal/plugins/me/tables/{_CATALOG}", "post"),
+        (f"/internal/plugins/me/tables/{_CATALOG}/{{id}}", "patch"),
+        (f"/internal/plugins/me/tables/{_CATALOG}/{{id}}", "put"),
+    ]
+    assert all(len(tags) == 1 for _, _, tags in operations)

@@ -267,6 +267,12 @@ _UNIQUE_VIOLATION_MESSAGES: dict[str, str] = {
 }
 
 
+#: Driver error fields by which Postgres names the schema object behind a refusal
+#: it raised itself. A trigger's ``RAISE`` sets none of them unless its ``USING``
+#: clause asks to.
+_SCHEMA_OBJECT_FIELDS = ("constraint_name", "table_name", "column_name", "data_type_name")
+
+
 def _driver_error(exc: DBAPIError) -> Any:
     """The REAL driver exception, not the DBAPI wrapper SQLAlchemy raises.
 
@@ -361,17 +367,21 @@ def _integrity_error_response(
     **Exception: an integrity error our own schema AUTHORED, rather than one
     Postgres raised, is forwarded with its message intact (#1349).**
 
-    The discriminator is ``constraint_name``, measured against a real Postgres
-    rather than assumed:
+    The discriminator is which schema object the error names, measured against a
+    real Postgres rather than assumed:
 
-        genuine FK violation   sqlstate=23503  constraint_name='lessons_course_id_fkey'
-        a trigger's RAISE      sqlstate=23503  constraint_name=None
+        FK violation          23503  constraint_name='lessons_course_id_fkey'
+        NOT NULL violation    23502  table_name, column_name; NO constraint_name
+        domain NOT NULL       23502  data_type_name; NO constraint_name
+        no partition for row  23514  table_name; NO constraint_name
+        a trigger's RAISE     any    none of the four
 
-    Postgres always names the constraint it enforced; a ``RAISE EXCEPTION``
-    inside one of our own triggers has no constraint to name. So a class-23
-    error with no constraint name means the schema refused this deliberately,
-    in a sentence somebody wrote for a caller to read — not a generic driver
-    complaint.
+    A missing constraint name alone proves nothing: several errors Postgres
+    raises itself have none. They do name the table or type they came from,
+    which a ``RAISE EXCEPTION`` inside one of our own triggers does not. So a
+    class-23 error naming no schema object at all means the schema refused this
+    deliberately, in a sentence somebody wrote for a caller to read — not a
+    generic driver complaint.
 
     This does NOT weaken #473. That rule exists because the raw driver
     exception is schema reconnaissance — driver name, exception class,
@@ -396,7 +406,11 @@ def _integrity_error_response(
     sqlstate = getattr(driver, "sqlstate", None)
     constraint = getattr(driver, "constraint_name", None)
 
-    authored = isinstance(sqlstate, str) and sqlstate.startswith("23") and constraint is None
+    authored = (
+        isinstance(sqlstate, str)
+        and sqlstate.startswith("23")
+        and all(getattr(driver, field, None) is None for field in _SCHEMA_OBJECT_FIELDS)
+    )
     if authored:
         # Logged the same as any other integrity error before the early
         # return — the response differs from the generic path, the

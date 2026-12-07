@@ -25,9 +25,11 @@ Against a real Postgres:
     genuine FK violation    sqlstate=23503  constraint_name='lessons_course_id_fkey'
     a RAISE in our trigger  sqlstate=23503  constraint_name=None
 
-Postgres always names the constraint it enforced; a ``RAISE EXCEPTION`` inside
-a trigger has none to name. **Class 23 with no constraint** is the schema
-refusing deliberately, and only then is the message ours to forward. This must
+A missing constraint name is not enough on its own: a NOT NULL violation has
+none either, and nor do a domain's NOT NULL or a row with no partition. Those
+name a table, column or type instead; a ``RAISE EXCEPTION`` inside a trigger
+names none. **Class 23 naming no schema object** is the schema refusing
+deliberately, and only then is the message ours to forward. This must
 not weaken #473 — the negative control below (a *named* constraint still gets
 the generic message and the 400) is what keeps the two apart; without it the
 change could pass by simply leaking every driver error.
@@ -41,6 +43,9 @@ from datetime import datetime
 from typing import Any, cast
 
 import pytest
+from api.middleware.auth import AuthenticatedUser
+from api.middleware.principal import Principal
+from api.middleware.service_auth import ServicePrincipal
 from api.models.base import Base, TenantScopedModel
 from api.routing.crud_handlers import (
     _INTEGRITY_ERROR_MESSAGES,
@@ -49,6 +54,7 @@ from api.routing.crud_handlers import (
     make_delete_handler,
     user_columns_from_model,
 )
+from api.routing.owner_data_handlers import make_owner_create_handler, make_owner_update_handler
 from fastapi import HTTPException
 from sqlalchemy import DateTime, String, event
 from sqlalchemy.exc import IntegrityError
@@ -81,11 +87,21 @@ class _FakeDriverError(Exception):
     sqlite, whose driver sets neither ``.sqlstate`` nor ``.constraint_name``.
     """
 
-    def __init__(self, sqlstate: str, constraint_name: str | None, message: str) -> None:
+    def __init__(
+        self,
+        sqlstate: str,
+        constraint_name: str | None,
+        message: str,
+        **named: str,
+    ) -> None:
         super().__init__(message)
         self.sqlstate = sqlstate
         self.constraint_name = constraint_name
         self.message = message
+        # asyncpg's other object-naming fields: None unless the server sent one.
+        self.table_name = named.get("table_name")
+        self.column_name = named.get("column_name")
+        self.data_type_name = named.get("data_type_name")
 
 
 class _FakeWrapperError(Exception):
@@ -116,10 +132,10 @@ class _FakeWrapperError(Exception):
         self.__cause__ = cause
 
 
-def _err(sqlstate: str, constraint_name: str | None, message: str) -> IntegrityError:
+def _err(sqlstate: str, constraint_name: str | None, message: str, **named: str) -> IntegrityError:
     """An ``IntegrityError`` shaped the way the asyncpg dialect raises one:
     ``.orig`` is the wrapper, and the real driver error is its ``__cause__``."""
-    cause = _FakeDriverError(sqlstate, constraint_name, message)
+    cause = _FakeDriverError(sqlstate, constraint_name, message, **named)
     return IntegrityError("statement", {}, _FakeWrapperError(cause))
 
 
@@ -189,6 +205,28 @@ def test_a_named_constraint_keeps_the_generic_message_and_400(sqlstate: str) -> 
     assert http_exc.status_code == 400
     assert detail["message"] == _INTEGRITY_ERROR_MESSAGES[sqlstate]
     assert "raw driver text" not in detail["message"]
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "named"),
+    [
+        ("23502", {"table_name": "secret_table", "column_name": "secret_column"}),
+        ("23502", {"data_type_name": "secret_domain"}),
+        ("23514", {"table_name": "secret_table"}),
+    ],
+    ids=["not-null", "domain-not-null", "no-partition"],
+)
+def test_a_postgres_error_without_a_constraint_name_is_not_authored(
+    sqlstate: str, named: dict[str, str]
+) -> None:
+    """Postgres raises these itself with no constraint name. They name the
+    object they came from instead, so they get the generic 400, not a 409
+    carrying driver text (#2585)."""
+    exc = _err(sqlstate, None, "raw driver text about secret_table", **named)
+    http_exc = _integrity_error_response(exc, model=_Course, operation="create")
+
+    assert http_exc.status_code == 400
+    assert http_exc.detail == {"message": _INTEGRITY_ERROR_MESSAGES[sqlstate]}
 
 
 def test_a_non_class_23_error_with_no_constraint_is_not_treated_as_authored() -> None:
@@ -311,3 +349,60 @@ async def test_delete_handler_keeps_a_named_constraint_generic_and_400(session):
     detail = cast(dict[str, Any], err.detail)
     assert detail["message"] == _INTEGRITY_ERROR_MESSAGES["23503"]
     assert "raw driver text" not in detail["message"]
+
+
+# ── the owner-data handlers answer through the same mapping (#2585) ──────────
+
+
+class _OwnedNote(TenantScopedModel):
+    __tablename__ = "owned_notes_authored_refusal_test"
+
+    owner_sub: Mapped[str] = mapped_column(String(64), nullable=False)
+    label: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
+def _refuse_a_missing_label(mapper: Any, connection: Any, target: Any) -> None:
+    if target.label is None:
+        raise _err(
+            "23502",
+            None,
+            'null value in column "label" violates not-null constraint',
+            table_name="owned_notes_authored_refusal_test",
+            column_name="label",
+        )
+
+
+event.listen(_OwnedNote, "before_insert", _refuse_a_missing_label)
+event.listen(_OwnedNote, "before_update", _refuse_a_missing_label)
+
+
+async def test_owner_data_create_and_update_do_not_forward_driver_text(session):
+    columns = user_columns_from_model(_OwnedNote)
+    allowed = frozenset({"system:notes"})
+    caller = Principal(
+        user=AuthenticatedUser(
+            sub="alice",
+            email="alice@example.com",
+            username="alice",
+            tenant_id="default",
+            roles=[],
+            user_id=None,
+        ),
+        service=ServicePrincipal(
+            principal_arn="arn:aws:sts::123456789012:assumed-role/biffo-dev-plugin-notes-role/s"
+        ),
+    )
+    create = make_owner_create_handler(_OwnedNote, "owner_sub", columns, allowed)
+    update = make_owner_update_handler(_OwnedNote, "owner_sub", columns, allowed)
+    expected = (400, {"message": _INTEGRITY_ERROR_MESSAGES["23502"]})
+    created = await create(payload={"label": "kept"}, caller=caller, db=session)
+    await session.commit()
+
+    with pytest.raises(HTTPException) as on_update:
+        await update(id=created["id"], payload={"label": None}, caller=caller, db=session)
+    assert (on_update.value.status_code, on_update.value.detail) == expected
+    await session.rollback()
+
+    with pytest.raises(HTTPException) as on_create:
+        await create(payload={}, caller=caller, db=session)
+    assert (on_create.value.status_code, on_create.value.detail) == expected

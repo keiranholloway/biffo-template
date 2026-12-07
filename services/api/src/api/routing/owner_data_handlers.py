@@ -45,6 +45,7 @@ from ..middleware.principal import Principal, require_signed_principal
 from .crud_handlers import (
     DEFAULT_LIST_LIMIT,
     RESERVED_PAGINATION_PARAMS,
+    _integrity_error_response,
     _validate_pagination,
     apply_list_filters,
     filterable_columns,
@@ -93,10 +94,7 @@ def make_owner_create_handler(
         try:
             await db.flush()
         except IntegrityError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Could not create {model.__tablename__} row: {exc.orig}",
-            ) from exc
+            raise _integrity_error_response(exc, model=model, operation="create") from exc
         await db.refresh(row)
         return serialize(row)
 
@@ -212,10 +210,7 @@ def make_owner_update_handler(
         try:
             await db.flush()
         except IntegrityError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Could not update {model.__tablename__} row: {exc.orig}",
-            ) from exc
+            raise _integrity_error_response(exc, model=model, operation="update") from exc
         await db.refresh(row)
         return serialize(row)
 

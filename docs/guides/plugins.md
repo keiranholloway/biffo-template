@@ -173,6 +173,27 @@ A plugin that needs baseline data — a reference taxonomy, a default lookup row
 
 `on_install()` is not invoked — nothing calls it, ever. See [ADR-0003 §9a](../ADR/0003-plugin-system-and-marketplace.md#9a-the-lifecycle-hooks-are-not-invoked) and the SDK's `BiffoPluginBase` docstring for why, and use `seed` above instead.
 
+### Reading and updating your own agent rows
+
+A plugin's backend works on its own admin-editable chat agent rows with its service principal (SigV4), with no user token. Core takes the plugin's name from that identity, so a plugin can only reach its own rows. All paths are under `/api/v1/internal/plugins/me/config`:
+
+| Route                | What it does                                                    |
+| -------------------- | --------------------------------------------------------------- |
+| `GET`                | Lists your active rows (`?role=` filters).                      |
+| `GET /{role}`        | Reads one active row by role.                                   |
+| `POST /seed`         | Creates the rows that are absent. Never overwrites one.         |
+| `PUT /{agent_key}`   | Changes the model and/or system prompt of one existing row.     |
+
+The `PUT` body is a JSON object with `model` (1 to 200 characters), `system_prompt` (non-empty), or both:
+
+```json
+{ "model": "anthropic/claude-sonnet", "system_prompt": "Rank the ideas." }
+```
+
+An omitted or null one keeps its stored value; a body with neither is a 422. Any other field is accepted and ignored, so you may send a row you read back with the new value in it. `active`, `role` and the rest cannot be changed here. An inactive row can be updated and stays inactive (the `GET` routes do not return it). An `agent_key` you do not own is a 404, and nothing is created.
+
+The response is the stored row. A change records the previous values in the row's history, attributed to `system:<plugin>`. Because the seed never overwrites, `PUT` replaces whatever is stored, including an admin's edit: check the stored value first if that matters.
+
 ### Your declared columns are checked against the real database (biffo-template#1556)
 
 Core builds your plugin's SQLAlchemy model from the manifest, so the manifest and the database are two documents that can disagree — and when they do, every query touching the column 500s with `UndefinedColumn` long after a green deploy. `biffo:plugin-column-check` runs in **every** deploy job (dev, staging and prod), straight after DDL imports and just before the baseline-row check above, and reads `information_schema.columns` for every table your manifest declares. You do not wire anything up; declaring a table is what opts you in.

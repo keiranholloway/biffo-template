@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .base import BiffoBaseSchema
 
@@ -106,3 +106,27 @@ class SeedPluginChatAgentResponse(BaseModel):
 
     role: str
     created: bool
+
+
+class UpdateOwnPluginChatAgentRequest(BaseModel):
+    """Body of ``PUT /internal/plugins/me/config/{agent_key}``.
+
+    Only ``model`` and ``system_prompt`` are applied. Send either or both; one
+    that is omitted (or null) keeps its stored value, and a body with neither is
+    a 422.
+
+    Every other field is accepted and **ignored**, so a plugin may send the
+    stored row back with the changed value in it (``agent_key``, ``agent_name``,
+    ``role``, ``required_group``, ``active``, the limits, and so on). None of
+    them can be altered here, and the row is chosen by the path's ``agent_key``
+    and the caller's own identity, never by anything in the body.
+    """
+
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+    system_prompt: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _has_something_to_change(self) -> UpdateOwnPluginChatAgentRequest:
+        if self.model is None and self.system_prompt is None:
+            raise ValueError("Provide model, system_prompt, or both.")
+        return self

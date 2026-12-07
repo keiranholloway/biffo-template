@@ -59,5 +59,6 @@ class PluginChatAgentHistory(TenantScopedModel):
     max_output_tokens: Mapped[int] = mapped_column(nullable=False)
     timeout_seconds: Mapped[float] = mapped_column(nullable=False)
 
-    # The identity of the admin who made the change (email preferred, falling back to sub).
+    # Who made the change: an admin (email preferred, falling back to sub), or
+    # ``system:<plugin>`` when a plugin updated its own row.
     changed_by: Mapped[str] = mapped_column(String(255), nullable=False)

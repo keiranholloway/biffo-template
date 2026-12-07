@@ -193,6 +193,17 @@ fencing, and the LLM invoke.** No plugin Python ever executes in the Core Lambda
     the read path; that code change follows as a separate item. First grant:
     Ideation → `system:idea-scout` (sessions, reports, research).
 
+- **Amended 2026-12-07 — a plugin maintaining its own non-owned rows.** Some of a
+  plugin's tables have no founder: a model catalog it seeds and reconciles at
+  startup, when there is no user token to forward. A table opts in with
+  `plugin_service_access: { operations: [...] }` (any of `list`, `create`,
+  `update`), and Core serves those at
+  `/api/v1/internal/plugins/me/tables/<table>` to the owning plugin's service
+  principal alone. It names no principals, so it cannot grant across plugins; it
+  is refused on a table declaring `owner_scoped_service`; and it leaves
+  `permissions` and the user-token routes as they were. See
+  [the plugins guide](../guides/plugins.md).
+
 ## Options Considered
 
 ### Orchestration placement

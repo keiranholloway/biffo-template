@@ -40,6 +40,7 @@ from .routing.core_crud_router import build_core_crud_router
 from .routing.domain_router import build_domain_router
 from .routing.owner_data_router import build_owner_data_router
 from .routing.plugin_router import build_plugin_router
+from .routing.plugin_service_router import build_plugin_service_router
 
 logger = Logger()
 
@@ -185,6 +186,10 @@ app.include_router(
 # Empty in the base deployment (no plugin installed); the owning module's Lambda
 # manages its own CRUD-closed rows here, dual-authed and owner-scoped.
 app.include_router(build_owner_data_router(), prefix="/api/v1")
+# A plugin maintaining its own rows with no user token (a model catalog it
+# reconciles at startup), for tables declaring `plugin_service_access`, under
+# /api/v1/internal/plugins/me/tables/<table>. SigV4-only, owning plugin only.
+app.include_router(build_plugin_service_router(), prefix="/api/v1")
 # Register each installed plugin's chat agents (ADR-0017 seam #1) from its manifest,
 # so /api/v1/internal/agent-chat/<key> resolves a plugin's install-vetted agent the
 # same way the in-code prompt assistant is registered. Empty in the base deployment.

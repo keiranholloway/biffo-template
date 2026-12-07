@@ -732,13 +732,21 @@ def _validate_pagination(limit: int, offset: int) -> None:
         )
 
 
-def make_list_handler(model: type[Any]) -> Callable[..., Awaitable[Any]]:
+#: A FastAPI dependency yielding the tenant_id a handler is scoped to. It is also
+#: what authenticates the caller inside the handler, so a router serving a
+#: different caller shape (``plugin_service_router``) supplies its own.
+TenantDependency = Callable[..., Any]
+
+
+def make_list_handler(
+    model: type[Any], *, tenant_dependency: TenantDependency = require_plugin_tenant_context
+) -> Callable[..., Awaitable[Any]]:
     # Resolved once per route at build time — the model's columns cannot change
     # between requests, and this is what the 400 message quotes back.
     filterable = filterable_columns(model)
 
     async def handler(
-        tenant_id: str = Depends(require_plugin_tenant_context),
+        tenant_id: str = Depends(tenant_dependency),
         db: AsyncSession = Depends(get_db),
         request: Request = _NO_REQUEST,
         limit: int = DEFAULT_LIST_LIMIT,
@@ -809,11 +817,14 @@ async def _run_created_hook(model: type[Any], db: AsyncSession, row: Any, tenant
 
 
 def make_create_handler(
-    model: type[Any], user_columns: frozenset[str]
+    model: type[Any],
+    user_columns: frozenset[str],
+    *,
+    tenant_dependency: TenantDependency = require_plugin_tenant_context,
 ) -> Callable[..., Awaitable[Any]]:
     async def handler(
         payload: dict[str, Any] = Body(default_factory=dict),
-        tenant_id: str = Depends(require_plugin_tenant_context),
+        tenant_id: str = Depends(tenant_dependency),
         db: AsyncSession = Depends(get_db),
     ) -> dict[str, Any]:
         _reject_forbidden_fields(payload, model)
@@ -845,12 +856,15 @@ def make_create_handler(
 
 
 def make_update_handler(
-    model: type[Any], user_columns: frozenset[str]
+    model: type[Any],
+    user_columns: frozenset[str],
+    *,
+    tenant_dependency: TenantDependency = require_plugin_tenant_context,
 ) -> Callable[..., Awaitable[Any]]:
     async def handler(
         id: str,
         payload: dict[str, Any] = Body(default_factory=dict),
-        tenant_id: str = Depends(require_plugin_tenant_context),
+        tenant_id: str = Depends(tenant_dependency),
         db: AsyncSession = Depends(get_db),
     ) -> dict[str, Any]:
         _reject_forbidden_fields(payload, model)

@@ -111,6 +111,19 @@
               "additionalProperties": false
             }
           },
+          "plugin_service_access": {
+            "type": "object",
+            "required": ["operations"],
+            "additionalProperties": false,
+            "description": "Lets this plugin's own service principal (system:<name>) work on the table with no user token, under /api/v1/internal/plugins/me/tables/<table> (PluginServiceAccess in services/api/src/api/models/plugin_table.py). Default-deny: absent means no such access. Independent of permissions, which still governs every user-token route. May not be combined with owner_scoped_service.",
+            "properties": {
+              "operations": {
+                "type": "array",
+                "items": { "enum": ["list", "create", "update"] },
+                "minItems": 1
+              }
+            }
+          },
           "permissions": {
             "type": "object",
             "additionalProperties": false,

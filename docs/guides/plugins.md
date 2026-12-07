@@ -153,6 +153,34 @@ Each `api_routes` entry is `{ method, path, table, operation, description }`:
 
 Each table's `permissions` block gates its routes (ADR-0004). Default-deny: an operation with no `allowed: true` returns **404** (as if it didn't exist); an allowed operation whose `required_role` doesn't match the caller's Cognito groups returns **403**. `required_role: []` means any authenticated caller. A route declared in `api_routes` but not allowed in `permissions` is 404 — so remember to set both.
 
+### Maintaining your own rows with no user (`plugin_service_access`)
+
+Every `api_routes` entry needs a user token. A plugin that has to maintain a table when nobody is signed in — a model catalog it seeds and reconciles at startup, say — opts that table in:
+
+```json
+{
+  "name": "idea_scout_model_catalog",
+  "columns": [{ "name": "model_id", "type": "String(200)" }],
+  "permissions": { "create": { "allowed": true, "required_role": ["admin"] } },
+  "plugin_service_access": { "operations": ["list", "create", "update"] }
+}
+```
+
+Core then serves these routes, to be called SigV4-signed with no user token:
+
+| Operation | Route                                                      |
+| --------- | ---------------------------------------------------------- |
+| `list`    | `GET /api/v1/internal/plugins/me/tables/<table>`           |
+| `create`  | `POST /api/v1/internal/plugins/me/tables/<table>`          |
+| `update`  | `PUT` or `PATCH /api/v1/internal/plugins/me/tables/<table>/{id}` |
+
+- **Only the owning plugin.** The caller must be `system:<your plugin name>`, from your own Lambda's role or asserted by the shared plugin host. There is no way to name another principal. Any other service gets 404, as does a table without the declaration. A bearer-token user gets 401.
+- **Default-deny, per operation.** Only the listed operations are served. There is no `delete`; deactivate the row instead.
+- **Your user routes do not change.** `permissions` still governs them, including any admin `required_role`.
+- **Same handlers as the generic routes.** Tenant scoped; `list` takes the same filters and `limit`/`offset` (default 50, maximum 200); an update changes only the fields sent, with either verb; `id`, `tenant_id` and timestamps cannot be set; writes emit `<table>.created`/`<table>.updated`.
+- **Not for founder-owned data.** A table declaring `owner_scoped_service` cannot also declare this.
+- The Core version that serves these routes must be deployed first; an older Core ignores the declaration, so the routes are 404.
+
 ### Seeding baseline rows (biffo-template#1554)
 
 A plugin that needs baseline data — a reference taxonomy, a default lookup row, anything a fresh install needs before the feature works at all — declares it, rather than relying on someone remembering to run a script:

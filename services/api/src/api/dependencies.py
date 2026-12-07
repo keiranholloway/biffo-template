@@ -255,3 +255,25 @@ def require_service_crud_permission(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
     return guard
+
+
+def require_owning_plugin_tenant(plugin_name: str) -> Callable[..., Awaitable[str]]:
+    """Admit only ``plugin_name``'s own service principal, yielding its tenant_id.
+
+    The auth half of the ``plugin_service_access`` routes: it is both the guard
+    and the tenant-context dependency of their handlers, so there is no user
+    token anywhere in the chain. It depends on ``require_service_principal``, so
+    a bearer-token user (no SigV4 IAM principal) is 401 whatever groups they
+    hold. Any other service principal is 404, as for the other service grants: a
+    table that is not yours looks nonexistent.
+    """
+    logical_name = f"system:{plugin_name}"
+
+    async def dependency(
+        principal: ServicePrincipal = Depends(require_service_principal),
+    ) -> str:
+        if logical_name not in principal.logical_names:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+        return principal.tenant_id
+
+    return dependency

@@ -370,6 +370,98 @@ _run dev
 _assert_exit "unreadable counts -- inconclusive" 2
 _assert_output_contains "unreadable counts" "could not read the critical/high counts"
 
+# ==============================================================================
+# PUSH and MERGE-QUEUE runs (#2593). No GITHUB_BASE_REF, but the event payload
+# names the commit the branch moved from. Before this, every finding on a push
+# to dev counted as new, so an advisory published overnight turned dev red.
+# ==============================================================================
+_run_event() {
+  # A run with no GITHUB_BASE_REF, set up as Actions does for event `$1`, with
+  # `$2` as the event payload's JSON.
+  printf '%s\n' "$2" > "$STUB_DIR/event.json"
+  GITHUB_EVENT_NAME=$1
+  GITHUB_EVENT_PATH="$STUB_DIR/event.json"
+  export GITHUB_EVENT_NAME GITHUB_EVENT_PATH
+  _run ""
+  unset GITHUB_EVENT_NAME GITHUB_EVENT_PATH
+}
+
+_head_sha() {
+  git -C "$REPO_DIR" rev-parse HEAD
+}
+
+_commit_all() {
+  ( cd "$REPO_DIR" && git add -A && git commit -q --allow-empty -m "$1" )
+}
+
+# After a push, origin/dev is already the pushed commit. Set it so in every
+# push case, so comparing against it (which would pass everything) fails here.
+_land_on_dev() {
+  git -C "$REPO_DIR" branch -q -f origin/dev HEAD
+}
+
+ZERO_SHA=0000000000000000000000000000000000000000
+
+_push_repo() {
+  # $1 = STATE before the push, $2 = STATE it pushes. The change lands in the
+  # first of two commits, so comparing against HEAD^ would miss it.
+  _init_repo "$1" "$1"
+  BEFORE=$(_head_sha)
+  _write_lock "$REPO_DIR/pnpm-lock.yaml" "$2"
+  _commit_all "first pushed commit"
+  _commit_all "second pushed commit"
+  _land_on_dev
+}
+
+# P1. Pre-existing: the push changes no dependency. Must not block.
+_push_repo "vuln-a" "vuln-a"
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "push: pre-existing finding does not block" 0
+_assert_output_contains "push: named as pre-existing" "pre-existing, not introduced by this push"
+_assert_output_contains "push: summary blames no PR diff" "all pre-existing on $BEFORE and unrelated to this push"
+_assert_output_not_contains "push: no mention of a diff" "this diff"
+
+# P2. The push adds a vulnerable package next to a pre-existing one. The new
+#     one blocks; the old one is still named pre-existing.
+_push_repo "vuln-b-only" "vuln-a-b"
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "push: newly introduced vulnerable package blocks" 1
+_assert_output_contains "push: new package named" "vuln-pkg-a advisory GHSA-test-0001 (high) — new to this tree, or a version this push introduced/upgraded"
+_assert_output_contains "push: old one stays pre-existing" "vuln-pkg-b advisory GHSA-test-0002 (high) is already present in"
+_assert_output_contains "push: counts" "1 critical/high advisory(ies) introduced or upgraded by this push"
+
+# P3. UNRESOLVABLE base: nothing to compare against is never a pass. A new
+#     branch (all zeros), a commit this checkout lacks, a payload with no
+#     `before`, and no payload at all.
+_push_repo "vuln-a" "vuln-a"
+for payload in "{\"before\":\"$ZERO_SHA\"}" '{"before":"1111111111111111111111111111111111111111"}' '{}' 'not json'; do
+  _run_event push "$payload"
+  _assert_exit "push: unresolvable base blocks ($payload)" 1
+  _assert_output_contains "push: unresolvable base says why ($payload)" "does not resolve locally"
+  _assert_output_contains "push: unresolvable base blocks the finding ($payload)" "GHSA-test-0001 (high) — no base-branch comparison applies to this event"
+done
+GITHUB_EVENT_NAME=push
+export GITHUB_EVENT_NAME
+unset GITHUB_EVENT_PATH
+_run ""
+unset GITHUB_EVENT_NAME
+_assert_exit "push: no event payload file blocks" 1
+
+# P4. A scheduled or manual run reports everything, whatever its payload holds:
+#     the daily base-branch scan depends on it.
+for event in schedule workflow_dispatch; do
+  _run_event "$event" "{\"before\":\"$BEFORE\"}"
+  _assert_exit "$event: every finding still blocks" 1
+done
+
+# P5. Merge queue: same comparison, from `.merge_group.base_sha`.
+_run_event merge_group "{\"merge_group\":{\"base_sha\":\"$BEFORE\"}}"
+_assert_exit "merge_group: pre-existing finding does not block" 0
+_push_repo "clean" "vuln-a"
+_run_event merge_group "{\"merge_group\":{\"base_sha\":\"$BEFORE\"}}"
+_assert_exit "merge_group: introduced finding blocks" 1
+_assert_output_contains "merge_group: names the queue entry" "introduced or upgraded by this merge group"
+
 echo
 if [ "$FAILURES" -eq 0 ]; then
   echo "js-dependency-audit-classification.test.sh: all checks passed."

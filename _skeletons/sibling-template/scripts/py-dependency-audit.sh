@@ -84,14 +84,17 @@
 # apart from one that never touches the flagged package at all.
 #
 # `GITHUB_BASE_REF` is the base branch name and is set ONLY for a
-# `pull_request`/`pull_request_target` event — empty on `push`,
-# `workflow_dispatch` and `merge_group`. That is deliberate, not a gap:
-# outside a PR there is no "diff" to attribute a finding to, so the
-# classification does not apply and every finding blocks exactly as before
-# — which is the correct behaviour for dev itself (#1671 fixed dev's own red
-# by bumping the lockfile, not by reclassifying it away). The messages say
-# that no base-branch comparison applies to the event, rather than naming a
-# diff that does not exist (#2588).
+# `pull_request`/`pull_request_target` event. A `push` (including the push to
+# `dev` that follows a merge) and a `merge_group` run have no base branch, but
+# their event payload names the commit they moved from — `.before` and
+# `.merge_group.base_sha` — so findings are compared against that (#2593).
+# Without it, an advisory published overnight turned every push to `dev` red
+# on findings no commit had introduced (tabsii-platform#1739). Every other
+# event (`schedule`, `workflow_dispatch`, a local run) has no change to
+# attribute a finding to, so every finding blocks — the scheduled base-branch
+# scan relies on exactly that. The messages then say that no base-branch
+# comparison applies to the event, rather than naming a diff that does not
+# exist (#2588).
 #
 # `origin/$GITHUB_BASE_REF` must already be a resolvable local ref for the
 # comparison to run at all — the `python` job's checkout uses
@@ -99,7 +102,9 @@
 # NOT resolvable (a shallow checkout, or a distributed copy of this script
 # running somewhere that checkout is missing), comparison fails CLOSED: every
 # finding blocks, same as before this fix, rather than silently waving a real
-# regression through because the check could not be performed.
+# regression through because the check could not be performed. The same holds
+# for a push whose previous commit does not resolve (a new branch, a force
+# push, a shallow checkout).
 #
 # POSIX sh (the CI step runs `sh scripts/...`, i.e. dash) — no `pipefail`.
 set -u
@@ -151,10 +156,10 @@ _lockfile_version_for() {
 
 # Classify one (package, version) finding as "introduced" (blocks) or
 # "pre-existing" (does not) by comparing against the SAME tree's uv.lock on
-# the PR's base branch. `$1` name, `$2` the version pip-audit flagged, `$3`
-# the tree's uv.lock path relative to the repo root. Always prints
-# "introduced" — the old, safe behaviour — when a comparison cannot be made
-# at all: no base ref (not a PR), or the ref does not resolve locally.
+# the base commit (the PR's base branch, or what a push started from). `$1`
+# name, `$2` the version pip-audit flagged, `$3` the tree's uv.lock path
+# relative to the repo root. Always prints "introduced" — the old, safe behaviour — when a comparison cannot be made
+# at all: no base for this event, or the base does not resolve locally.
 _classify_finding() {
   finding_name="$1"
   finding_version="$2"
@@ -189,7 +194,8 @@ _classify_finding() {
 }
 
 # Audit one dependency set. Returns 0 if clean or inconclusive, 1 on a real
-# finding that this diff introduced or upgraded to. `$1` is a human label,
+# finding that the change under test introduced or upgraded to. `$1` is a
+# human label,
 # `$2` the extra pip-audit flags that select what to audit — empty for this
 # workspace's installed environment, or `-r <file>` for a requirements file
 # exported from a skeleton lockfile. `$3` is this tree's uv.lock path
@@ -253,13 +259,13 @@ audit_deps() {
           verdict="$(_classify_finding "$finding_pkg" "$finding_ver" "$lockfile_relpath")"
           if [ "$verdict" = "pre-existing" ]; then
             preexisting_count=$((preexisting_count + 1))
-            echo "::warning::${label}: ${finding_pkg}@${finding_ver} has an advisory but is unchanged from ${BASE_REMOTE_REF}'s lockfile — pre-existing, not introduced by this diff (#1673)."
-          elif [ -z "${GITHUB_BASE_REF:-}" ]; then
+            echo "::warning::${label}: ${finding_pkg}@${finding_ver} has an advisory but is unchanged from ${BASE_REMOTE_REF}'s lockfile — pre-existing, not introduced by ${CHANGE_LABEL} (#1673)."
+          elif [ -z "$CHANGE_LABEL" ]; then
             introduced_count=$((introduced_count + 1))
             echo "::error::${label}: ${finding_pkg}@${finding_ver} has an advisory — no base-branch comparison applies to this event, so it blocks."
           else
             introduced_count=$((introduced_count + 1))
-            echo "::error::${label}: ${finding_pkg}@${finding_ver} — new to this tree or upgraded to this version by this diff (or a base-branch comparison was not possible)."
+            echo "::error::${label}: ${finding_pkg}@${finding_ver} — new to this tree or upgraded to this version by ${CHANGE_LABEL} (or a base-branch comparison was not possible)."
           fi
         done < "$findings_file"
         rm -f "$findings_file"
@@ -290,16 +296,16 @@ audit_deps() {
         fi
 
         if [ "$introduced_count" -gt 0 ]; then
-          if [ -z "${GITHUB_BASE_REF:-}" ]; then
+          if [ -z "$CHANGE_LABEL" ]; then
             echo "::error::${label}: ${introduced_count} vulnerability(ies) found; no base-branch comparison applies to this event, so every finding blocks."
           else
-            echo "::error::${label}: ${introduced_count} vulnerability(ies) introduced or upgraded by this diff (${preexisting_count} more pre-existing, not counted against it)."
+            echo "::error::${label}: ${introduced_count} vulnerability(ies) introduced or upgraded by ${CHANGE_LABEL} (${preexisting_count} more pre-existing, not counted against it)."
           fi
           return 1
         fi
 
         preexisting_total=$((preexisting_total + preexisting_count))
-        echo "${label}: ${preexisting_count} vulnerability(ies) found, all pre-existing on ${BASE_REMOTE_REF} and unrelated to this diff — not blocking (#1673)."
+        echo "${label}: ${preexisting_count} vulnerability(ies) found, all pre-existing on ${BASE_REMOTE_REF} and unrelated to ${CHANGE_LABEL} — not blocking (#1673)."
         return 0
       fi
       # State the population and the moment, so the green is falsifiable: a
@@ -341,19 +347,42 @@ fi
 
 WORKSPACE_ABS=$(pwd -P)
 
-# Decide once, for the whole run, whether a base-branch comparison is even
-# possible (#1673 — see the docstring above `set -u`). `GITHUB_BASE_REF` is
-# only ever set by a `pull_request`/`pull_request_target` event; everywhere
-# else COMPARE_MODE stays 0 and every finding blocks, unchanged from before.
+# Decide once, for the whole run, whether a base comparison is even possible
+# (#1673, #2593 — see the docstring above `set -u`). Where it is not,
+# COMPARE_MODE stays 0 and every finding blocks.
 BASE_REMOTE_REF=""
 COMPARE_MODE=0
+# What a finding is attributed to in the messages. Empty means there is nothing
+# to attribute it to, so every finding blocks.
+CHANGE_LABEL=""
 if [ -n "${GITHUB_BASE_REF:-}" ]; then
+  CHANGE_LABEL="this diff"
   candidate="origin/${GITHUB_BASE_REF}"
   if git rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null 2>&1; then
     BASE_REMOTE_REF="$candidate"
     COMPARE_MODE=1
   else
     echo "::warning::py-dependency-audit: base branch is '${GITHUB_BASE_REF}' but '${candidate}' does not resolve locally (shallow checkout?) — cannot tell a pre-existing finding from one this diff introduced, so every finding will block, same as before #1673."
+  fi
+else
+  # No PR, but a push or a merge-queue entry still names the commit it moved
+  # the branch from, in the event payload (#2593). NOT `origin/<branch>`: on a
+  # push that is already HEAD, and every finding would read as pre-existing.
+  event_base_field=""
+  case "${GITHUB_EVENT_NAME:-}" in
+    push) event_base_field='.before' event_change="this push" ;;
+    merge_group) event_base_field='.merge_group.base_sha' event_change="this merge group" ;;
+  esac
+  if [ -n "$event_base_field" ]; then
+    event_base="$(jq -r "${event_base_field} // empty" "${GITHUB_EVENT_PATH:-/dev/null}" 2>/dev/null)"
+    if [ -n "$event_base" ] && git rev-parse --verify --quiet "${event_base}^{commit}" >/dev/null 2>&1; then
+      BASE_REMOTE_REF="$event_base"
+      COMPARE_MODE=1
+      CHANGE_LABEL="$event_change"
+      echo "py-dependency-audit: comparing against ${event_base}, the commit ${event_change} started from."
+    else
+      echo "::warning::py-dependency-audit: ${GITHUB_EVENT_NAME} event, but its previous commit ('${event_base:-not in the event payload}') does not resolve locally (new branch, force push or shallow checkout?) — nothing to compare against, so every finding will block."
+    fi
   fi
 fi
 
@@ -517,7 +546,7 @@ if [ "$inconclusive" -ne 0 ]; then
 fi
 
 if [ "$preexisting_total" -gt 0 ]; then
-  echo "py-dependency-audit: audited ${tree_count} tree(s), 0 blocking findings (${preexisting_total} pre-existing on ${BASE_REMOTE_REF}, unrelated to this diff — see #1673)."
+  echo "py-dependency-audit: audited ${tree_count} tree(s), 0 blocking findings (${preexisting_total} pre-existing on ${BASE_REMOTE_REF}, unrelated to ${CHANGE_LABEL} — see #1673)."
 else
   echo "py-dependency-audit: audited ${tree_count} tree(s), 0 blocking findings."
 fi

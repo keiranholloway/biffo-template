@@ -30,13 +30,13 @@ import { makeTmpDir } from '../test-utils/tmp.js'
  */
 const script = join(import.meta.dirname, '..', '..', '..', 'scripts', 'shared-sync.sh')
 
-/** The `has_python` definition, lifted out of the script. */
-function guardSource(): string {
+/** A function definition, `has_python` by default, lifted out of the script. */
+function guardSource(name = 'has_python'): string {
   const lines = readFileSync(script, 'utf8').split('\n')
-  const start = lines.findIndex((l) => l === 'has_python() {')
-  expect(start, 'has_python() not found -- has it been renamed?').toBeGreaterThan(-1)
+  const start = lines.findIndex((l) => l === `${name}() {`)
+  expect(start, `${name}() not found -- has it been renamed?`).toBeGreaterThan(-1)
   const end = lines.findIndex((l, i) => i > start && l === '}')
-  expect(end, 'no closing brace for has_python()').toBeGreaterThan(start)
+  expect(end, `no closing brace for ${name}()`).toBeGreaterThan(start)
   return lines.slice(start, end + 1).join('\n')
 }
 
@@ -94,6 +94,17 @@ describe('has_python', () => {
     expect(code).toBe(0)
   })
 
+  it('sees a pyproject.toml under a non-ASCII directory, which git would otherwise quote', () => {
+    const dir = makeRepo(makeTmpDir('has-python-non-ascii'))
+    mkdirSync(join(dir, 'servicé'))
+    writeFileSync(join(dir, 'servicé', 'pyproject.toml'), '[project]\nname = "fixture"\n')
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', 'chore: non-ascii project')
+    git(dir, 'push', '-q', 'origin', 'dev')
+
+    expect(callHasPython(dir, 'dev').code).toBe(0)
+  })
+
   it('reports python absent for a repo with no pyproject.toml anywhere', () => {
     const root = makeTmpDir('has-python-no')
     const dir = makeRepo(root, { hasPython: false })
@@ -117,5 +128,32 @@ describe('has_python', () => {
     const { code, out } = callHasPython(dir, 'this-branch-does-not-exist')
 
     expect(code, out).toBe(0)
+  })
+})
+
+describe('python_leftovers', () => {
+  /** `git ls-tree` fails while every other git command works, so the held file
+   * is still visible: only the failed tree read stands between it and removal. */
+  function leftovers(dir: string, breakLsTree: boolean): string {
+    const program = [
+      'REQUIRES_PYTHON=scripts/error_branch_coverage.py',
+      breakLsTree ? 'git() { case "$*" in *ls-tree*) return 128 ;; esac; command git "$@"; }' : '',
+      ...['has_python', 'sync_delivered', 'called_by', 'python_leftovers'].map(guardSource),
+      `python_leftovers ${JSON.stringify(dir)} dev`,
+    ].join('\n')
+    return execFileSync('sh', ['-c', program], { encoding: 'utf8' })
+  }
+
+  it('removes nothing when the tree read fails', () => {
+    const dir = makeRepo(makeTmpDir('leftovers-ls-tree-fails'))
+    mkdirSync(join(dir, 'scripts'))
+    writeFileSync(join(dir, 'scripts', 'error_branch_coverage.py'), 'stale\n')
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', 'chore: leftover')
+    git(dir, 'push', '-q', 'origin', 'dev')
+
+    // The control: the same repo, read successfully, IS a removal.
+    expect(leftovers(dir, false)).toBe('remove\tscripts/error_branch_coverage.py\n')
+    expect(leftovers(dir, true)).toBe('')
   })
 })

@@ -91,14 +91,18 @@
 # call, not a reimplementation of what `pnpm audit` already does.
 #
 # `GITHUB_BASE_REF` is the base branch name and is set ONLY for a
-# `pull_request`/`pull_request_target` event — empty on `push`,
-# `workflow_dispatch` and `merge_group`. That is deliberate, not a gap:
-# outside a PR there is no "diff" to attribute a finding to, so every finding
-# blocks exactly as before (the correct behaviour for `dev` itself, and for
-# the scheduled base-branch scan added alongside this file in #2040, which
-# wants every current finding reported, not just new ones). The messages say
-# that no base-branch comparison applies to the event, rather than naming a
-# diff that does not exist (#2588).
+# `pull_request`/`pull_request_target` event. A `push` (including the push to
+# `dev` that follows a merge) and a `merge_group` run have no base branch, but
+# their event payload names the commit they moved from — `.before` and
+# `.merge_group.base_sha` — so findings are compared against that (#2593).
+# Without it, an advisory published overnight turned every push to `dev` red
+# on findings no commit had introduced (tabsii-platform#1739). Every other
+# event (`schedule`, `workflow_dispatch`, a local run) has no change to
+# attribute a finding to, so every finding blocks — the scheduled base-branch
+# scan added alongside this file in #2040 wants every current finding
+# reported, not just new ones. The messages then say that no base-branch
+# comparison applies to the event, rather than naming a diff that does not
+# exist (#2588).
 #
 # `origin/$GITHUB_BASE_REF` must already be a resolvable local ref for the
 # comparison to run at all — the `js` job's checkout uses `fetch-depth: 0`
@@ -106,7 +110,9 @@
 # (a shallow checkout, or a distributed copy of this script running
 # somewhere that checkout is missing), comparison fails CLOSED: every
 # finding blocks, same as before this fix, rather than silently waving a
-# real regression through because the check could not be performed.
+# real regression through because the check could not be performed. The same
+# holds for a push whose previous commit does not resolve (a new branch, a
+# force push, a shallow checkout).
 #
 # POSIX sh (the CI step runs `sh scripts/...`, i.e. dash) — no `pipefail`.
 set -u
@@ -300,13 +306,13 @@ audit_dir() {
           [ -z "$f_id" ] && continue
           if [ "$base_available" -eq 1 ] && grep -qxF "$f_id" "$base_ids_file" 2>/dev/null; then
             preexisting_count=$((preexisting_count + 1))
-            echo "::warning::${label}: ${f_mod} advisory ${f_id} (${f_sev}) is already present in ${BASE_REMOTE_REF}'s lockfile — pre-existing, not introduced by this diff (#2040)."
-          elif [ -z "${GITHUB_BASE_REF:-}" ]; then
+            echo "::warning::${label}: ${f_mod} advisory ${f_id} (${f_sev}) is already present in ${BASE_REMOTE_REF}'s lockfile — pre-existing, not introduced by ${CHANGE_LABEL} (#2040)."
+          elif [ -z "$CHANGE_LABEL" ]; then
             introduced_count=$((introduced_count + 1))
             echo "::error::${label}: ${f_mod} advisory ${f_id} (${f_sev}) — no base-branch comparison applies to this event, so it blocks."
           else
             introduced_count=$((introduced_count + 1))
-            echo "::error::${label}: ${f_mod} advisory ${f_id} (${f_sev}) — new to this tree, or a version this diff introduced/upgraded (or a base-branch comparison was not possible)."
+            echo "::error::${label}: ${f_mod} advisory ${f_id} (${f_sev}) — new to this tree, or a version ${CHANGE_LABEL} introduced/upgraded (or a base-branch comparison was not possible)."
           fi
         done <"$findings_file"
         rm -f "$findings_file"
@@ -315,21 +321,21 @@ audit_dir() {
         printf '%s' "$out" | jq '.advisories // .metadata.vulnerabilities' 2>/dev/null | head -c 4000
 
         if [ "$introduced_count" -gt 0 ]; then
-          if [ -z "${GITHUB_BASE_REF:-}" ]; then
+          if [ -z "$CHANGE_LABEL" ]; then
             echo "::error::${label}: ${introduced_count} critical/high advisory(ies) across ${total} package(s); no base-branch comparison applies to this event, so every finding blocks; registry answered ${seen_at}."
           else
-            echo "::error::${label}: ${introduced_count} critical/high advisory(ies) introduced or upgraded by this diff across ${total} package(s) (${preexisting_count} more pre-existing, not counted against it); registry answered ${seen_at}."
+            echo "::error::${label}: ${introduced_count} critical/high advisory(ies) introduced or upgraded by ${CHANGE_LABEL} across ${total} package(s) (${preexisting_count} more pre-existing, not counted against it); registry answered ${seen_at}."
           fi
           echo "fail" >"$resultfile"
           return 1
         fi
 
-        # Reached with no base ref only when the counts are non-zero but no
+        # Reached with no comparison base only when the counts are non-zero but no
         # advisory is itemised, so there is nothing to call pre-existing.
-        if [ -z "${GITHUB_BASE_REF:-}" ]; then
+        if [ -z "$CHANGE_LABEL" ]; then
           echo "${label}: no critical/high advisory itemised in the audit output, and no base-branch comparison applies to this event — not blocking; registry answered ${seen_at}."
         else
-          echo "${label}: ${preexisting_count} critical/high advisory(ies) found, all pre-existing on ${BASE_REMOTE_REF:-the base branch} and unrelated to this diff — not blocking (#2040); registry answered ${seen_at}."
+          echo "${label}: ${preexisting_count} critical/high advisory(ies) found, all pre-existing on ${BASE_REMOTE_REF:-the base branch} and unrelated to ${CHANGE_LABEL} — not blocking (#2040); registry answered ${seen_at}."
         fi
         echo "ok" >"$resultfile"
         return 0
@@ -367,20 +373,42 @@ fi
 
 WORKSPACE_ABS=$(pwd -P)
 
-# Decide once, for the whole run, whether a base-branch comparison is even
-# possible (#2040 — see the "Pre-existing vs introduced" docstring above
-# `set -u`). `GITHUB_BASE_REF` is only ever set by a
-# `pull_request`/`pull_request_target` event; everywhere else COMPARE_MODE
-# stays 0 and every finding blocks, unchanged from before this fix.
+# Decide once, for the whole run, whether a base comparison is even possible
+# (#2040, #2593 — see the "Pre-existing vs introduced" docstring above
+# `set -u`). Where it is not, COMPARE_MODE stays 0 and every finding blocks.
 BASE_REMOTE_REF=""
 COMPARE_MODE=0
+# What a finding is attributed to in the messages. Empty means there is nothing
+# to attribute it to, so every finding blocks.
+CHANGE_LABEL=""
 if [ -n "${GITHUB_BASE_REF:-}" ]; then
+  CHANGE_LABEL="this diff"
   candidate="origin/${GITHUB_BASE_REF}"
   if git rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null 2>&1; then
     BASE_REMOTE_REF="$candidate"
     COMPARE_MODE=1
   else
     echo "::warning::js-dependency-audit: base branch is '${GITHUB_BASE_REF}' but '${candidate}' does not resolve locally (shallow checkout?) — cannot tell a pre-existing finding from one this diff introduced, so every finding will block, same as before #2040."
+  fi
+else
+  # No PR, but a push or a merge-queue entry still names the commit it moved
+  # the branch from, in the event payload (#2593). NOT `origin/<branch>`: on a
+  # push that is already HEAD, and every finding would read as pre-existing.
+  event_base_field=""
+  case "${GITHUB_EVENT_NAME:-}" in
+    push) event_base_field='.before' event_change="this push" ;;
+    merge_group) event_base_field='.merge_group.base_sha' event_change="this merge group" ;;
+  esac
+  if [ -n "$event_base_field" ]; then
+    event_base="$(jq -r "${event_base_field} // empty" "${GITHUB_EVENT_PATH:-/dev/null}" 2>/dev/null)"
+    if [ -n "$event_base" ] && git rev-parse --verify --quiet "${event_base}^{commit}" >/dev/null 2>&1; then
+      BASE_REMOTE_REF="$event_base"
+      COMPARE_MODE=1
+      CHANGE_LABEL="$event_change"
+      echo "js-dependency-audit: comparing against ${event_base}, the commit ${event_change} started from."
+    else
+      echo "::warning::js-dependency-audit: ${GITHUB_EVENT_NAME} event, but its previous commit ('${event_base:-not in the event payload}') does not resolve locally (new branch, force push or shallow checkout?) — nothing to compare against, so every finding will block."
+    fi
   fi
 fi
 

@@ -45,7 +45,7 @@ name: Dependency-audit base-branch scan
 # ## What this scan covers, and what it does not (yet)
 #
 # js-dependency-audit.sh / py-dependency-audit.sh are run for real against
-# `dev`, with NO GITHUB_BASE_REF set -- exactly the "push/workflow_dispatch"
+# `dev`, with NO GITHUB_BASE_REF set -- exactly the "schedule/workflow_dispatch"
 # context those scripts already treat as "no diff to compare against, so
 # report everything currently found" (see each script's own "Pre-existing
 # vs introduced" doc comment). That gives the authoritative, multi-tree,
@@ -153,8 +153,8 @@ jobs:
 
       # Authoritative pass/fail/inconclusive signal, exactly the hardened
       # scripts every PR's `js`/`python` job already runs -- no
-      # GITHUB_BASE_REF is set here (this is a push/workflow_dispatch-shaped
-      # invocation, not a PR), so both scripts fall back to their
+      # GITHUB_BASE_REF is set here (this is a schedule/workflow_dispatch
+      # run, neither a PR nor a push), so both scripts fall back to their
       # pre-#2040/#1673 behaviour: every current finding is reported,
       # because there is no diff to attribute it to. That is the CORRECT
       # behaviour for a base-branch scan: it wants everything currently on

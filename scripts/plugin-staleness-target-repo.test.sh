@@ -411,6 +411,51 @@ check "no bare directory name is written" \
 check "the check step reads a slug and derives the bare name from it" \
   "$(grep -q 'name="${slug##\*/}"' "$workflow" && echo 0 || echo 1)"
 
+# =================================================================== case 10
+# The check step handles a crashed check per instance, which it can only do if
+# errexit does not kill the step on the failing `out=$(...)` first. The whole
+# step is run with a stub `tsx` that crashes on the first instance only.
+echo "case: a crashed check is counted and the remaining instances are still checked"
+awk '
+  /^      - name: Run the plugin-staleness check against every discovered instance$/ { instep = 1; next }
+  instep && !inrun && /^        run: \|$/ { inrun = 1; next }
+  inrun {
+    if ($0 !~ /^[ \t]*$/ && $0 !~ /^          /) exit
+    sub(/^          /, "")
+    print
+  }
+' "$workflow" | sed 's|\${{ steps.estate.outputs.estate }}|'"$est"'|g' > "$work/check.sh"
+grep -q 'cannot_tell_count' "$work/check.sh" || {
+  echo "FAIL: could not extract the check step" >&2
+  exit 1
+}
+as_github_step "$work/check.sh"
+
+fake="$work/theirs"
+mkdir -p "$fake/cli/node_modules/.bin" "$work/rt-check"
+cat > "$fake/cli/node_modules/.bin/tsx" <<'STUB'
+#!/usr/bin/env sh
+case "$3" in
+  */biffo-platform) exit 3 ;;
+esac
+echo '[{"name":"idea-scout","status":"behind"}]'
+STUB
+chmod +x "$fake/cli/node_modules/.bin/tsx"
+printf 'keiranholloway/biffo-platform\ntabsii-com/tabsii-platform\n' > "$work/rt-check/instances.txt"
+: > "$work/check.output"
+: > "$work/check.summary"
+rc=0
+(cd "$fake" && env RUNNER_TEMP="$work/rt-check" GITHUB_OUTPUT="$work/check.output" \
+  GITHUB_STEP_SUMMARY="$work/check.summary" "$work/check.sh") > "$work/check.log" 2>&1 || rc=$?
+
+check "the step still goes red" "$([ "$rc" -ne 0 ] && echo 0 || echo 1)"
+check "both instances are examined" \
+  "$(grep -qx 'examined=2' "$work/check.output" && echo 0 || echo 1)"
+check "the crash is counted as cannot-tell" \
+  "$(grep -qx 'cannot_tell_count=1' "$work/check.output" && echo 0 || echo 1)"
+check "the later instance's finding is still recorded" \
+  "$(grep -qx 'behind_count=1' "$work/check.output" && echo 0 || echo 1)"
+
 echo
 if [ "$fails" -ne 0 ]; then
   echo "plugin-staleness target-repo guard: $fails assertion(s) FAILED" >&2

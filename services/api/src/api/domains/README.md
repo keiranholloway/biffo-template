@@ -100,6 +100,9 @@ So:
   resolver on top of that. Two copies of one distribution cannot both be on the
   Lambda's path, so a domain that needs a newer core dependency has to move
   core's pin upstream, deliberately, rather than have one silently win here.
+  The exception is a package `uv.lock` installs only off Linux (`colorama`, for
+  Windows): CI and the Lambda do not get it from core, so you may pin it, at the
+  version in `uv.lock`.
 - **Two domains sharing a dependency must agree on its version.**
 - **Pin the transitive closure.** Every package your dependencies need that is
   not in `uv.lock` must be pinned in a domain file. Leave out the ones that are in

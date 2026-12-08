@@ -151,7 +151,10 @@ mechanisms, one legible and one authoritative:
   disagreeing about a shared version. It runs in `ci.yml` (via
   `services/api/tests/test_domain_requirements.py`, which is template-owned so it
   reaches every instance) and again inside `sync-domain-deps.sh` before anything
-  is installed.
+  is installed. The one exception to the name rule is a package `uv.lock` installs
+  only off Linux (`colorama`): core does not ship it, so a domain may pin it, at
+  the lock's version. The constraint file drops the platform marker from every
+  name it lists at one version, so that version holds on Linux too.
 - The `--constraint` file makes it true rather than merely checked, including for
   **transitive** dependencies the early check never sees. Anything a domain pulls
   that core already resolved is pinned to core's version; a domain that needs a

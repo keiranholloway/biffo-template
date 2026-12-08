@@ -271,12 +271,111 @@ class TestTransitiveClosure:
         assert len(dr.check_closure(resolved, root, lock)) == 1
 
 
-def _wheel(directory: Path, name: str, requires: str | None = None) -> None:
-    info = f"{name}-1.0.dist-info"
-    metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
+@pytest.fixture
+def windows_lock(tmp_path: Path) -> Path:
+    """`colorama` is installed only on Windows; `winhelper` only through it."""
+    path = tmp_path / "windows-uv.lock"
+    path.write_text(
+        """
+[[package]]
+name = "click"
+version = "8.1.8"
+dependencies = [
+    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "greenlet", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
+
+[[package]]
+name = "colorama"
+version = "0.4.6"
+dependencies = [{ name = "winhelper" }]
+
+[[package]]
+name = "winhelper"
+version = "1.0"
+
+[[package]]
+name = "greenlet"
+version = "3.0"
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+class TestALockEntryForAnotherPlatform:
+    def test_only_off_linux_names_are_found(self, windows_lock: Path) -> None:
+        assert dr.off_linux_distributions(windows_lock) == {"colorama", "winhelper"}
+
+    def test_a_domain_may_pin_it_at_the_lock_version(
+        self, tmp_path: Path, windows_lock: Path
+    ) -> None:
+        root = _domains(tmp_path, geo="colorama==0.4.6\n")
+        assert dr.check(root, windows_lock) == []
+
+    def test_but_not_at_another_version(self, tmp_path: Path, windows_lock: Path) -> None:
+        root = _domains(tmp_path, geo="colorama==0.4.4\n")
+        errors = dr.check(root, windows_lock)
+        assert len(errors) == 1
+        assert "Pin that version" in errors[0]
+
+    def test_a_drifted_version_fails_the_closure(self, tmp_path: Path, windows_lock: Path) -> None:
+        root = _domains(tmp_path, geo="crayons==0.4.0\n")
+        resolved = _resolved(tmp_path, "colorama==0.4.7\ncrayons==0.4.0\n")
+        errors = dr.check_closure(resolved, root, windows_lock)
+        assert len(errors) == 1
+        assert "uv.lock holds colorama at 0.4.6" in errors[0]
+
+    def test_single_version_constraints_lose_their_marker(self, tmp_path: Path) -> None:
+        path = _resolved(
+            tmp_path,
+            "colorama==0.4.6 ; sys_platform == 'win32'\n    # via click\n"
+            "numpy==1.0 ; python_version < '3.13'\n"
+            "numpy==2.0 ; python_version >= '3.13'\n",
+        )
+        dr.unmark_constraints(path)
+        assert path.read_text(encoding="utf-8") == (
+            "colorama==0.4.6\n    # via click\n"
+            "numpy==1.0 ; python_version < '3.13'\n"
+            "numpy==2.0 ; python_version >= '3.13'\n"
+        )
+
+
+class TestVersionSpellings:
+    @pytest.mark.parametrize(
+        ("written", "canonical"),
+        [
+            ("2024.01", "2024.1"),
+            ("1.0.0-rc1", "1.0.0rc1"),
+            ("1.0.RC.1", "1.0rc1"),
+            ("1.0alpha", "1.0a0"),
+            ("1.0-1", "1.0.post1"),
+            ("1.0_dev", "1.0.dev0"),
+            ("v0!1.0+Ubuntu-01", "1.0+ubuntu.1"),
+        ],
+    )
+    def test_equal_spellings_match_everywhere(
+        self, tmp_path: Path, lock: Path, written: str, canonical: str
+    ) -> None:
+        root = _domains(tmp_path, geo=f"pytz=={written}\n", survey=f"pytz=={canonical}\n")
+        assert dr.check(root, lock) == []
+        root = _domains(tmp_path, geo=f"pytz=={written}\n", survey="")
+        resolved = _resolved(tmp_path, f"pytz=={canonical}\n")
+        assert dr.check_closure(resolved, root, lock) == []
+
+    @pytest.mark.parametrize("other", ["1.0", "1.0rc2", "1.0.post1", "1!1.0rc1", "10rc1"])
+    def test_different_versions_do_not(self, tmp_path: Path, lock: Path, other: str) -> None:
+        root = _domains(tmp_path, geo="pytz==1.0rc1\n")
+        resolved = _resolved(tmp_path, f"pytz=={other}\n")
+        assert len(dr.check_closure(resolved, root, lock)) == 1
+
+
+def _wheel(directory: Path, name: str, requires: str | None = None, version: str = "1.0") -> None:
+    info = f"{name}-{version}.dist-info"
+    metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
     if requires:
         metadata += f"Requires-Dist: {requires}\n"
-    with zipfile.ZipFile(directory / f"{name}-1.0-py3-none-any.whl", "w") as wheel:
+    with zipfile.ZipFile(directory / f"{name}-{version}-py3-none-any.whl", "w") as wheel:
         wheel.writestr(f"{info}/METADATA", metadata)
         wheel.writestr(
             f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
@@ -327,6 +426,42 @@ class TestSyncScript:
             assert result.returncode == 1, result.stderr
             assert "Add `fakenumpy==1.0`" in result.stderr
             assert not target.exists()
+
+    def test_a_lock_entry_marked_for_windows_still_holds_its_version(self, tmp_path: Path) -> None:
+        repo = tmp_path / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        for script in ("sync-domain-deps.sh", "domain_requirements.py"):
+            shutil.copy(REPO_ROOT / "scripts" / script, repo / "scripts" / script)
+        (repo / "pyproject.toml").write_text(
+            '[project]\nname = "fake"\nversion = "0"\nrequires-python = ">=3.13"\n'
+            "dependencies = [\"fakecolorama ; sys_platform == 'win32'\"]\n",
+            encoding="utf-8",
+        )
+        domain = repo / "services" / "api" / "src" / "api" / "domains" / "geo"
+        domain.mkdir(parents=True)
+        (domain / "requirements.txt").write_text("fakecrayons==1.0\n", encoding="utf-8")
+        wheels = tmp_path / "wheels"
+        wheels.mkdir()
+        _wheel(wheels, "fakecrayons", requires="fakecolorama")
+        _wheel(wheels, "fakecolorama")
+        env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+        env |= {"UV_NO_INDEX": "1", "UV_FIND_LINKS": str(wheels)}
+        subprocess.run(["uv", "lock"], cwd=repo, env=env, check=True)  # noqa: S603, S607
+        # Released after the lock was taken: it must not reach the package.
+        _wheel(wheels, "fakecolorama", version="2.0")
+        target = tmp_path / "package"
+
+        result = subprocess.run(  # noqa: S603
+            ["sh", "scripts/sync-domain-deps.sh", "--target", str(target)],  # noqa: S607
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert (target / "fakecolorama-1.0.dist-info").is_dir()
+        assert not (target / "fakecolorama-2.0.dist-info").exists()
 
 
 class TestCommandLine:

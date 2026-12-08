@@ -543,6 +543,19 @@ _stage_finding domain-only-pkg 2.0.1
 _run_event push "{\"before\":\"$BEFORE\"}"
 _assert_exit "domain: a different version still blocks" 1
 
+# D6b. Any PEP 440 spelling of the installed version matches, and only that.
+_domain_repo "domain-only-pkg==2024.01.0-RC1" "other-pkg==v0!1.0_alpha+Ubuntu-01" \
+  "post-pkg==1.0-1"
+_commit_all "unrelated change"
+for spelled in "domain-only-pkg 2024.1rc1" "other-pkg 1.0a0+ubuntu.1" "post-pkg 1.0.post1"; do
+  _stage_finding ${spelled% *} ${spelled#* }
+  _run_event push "{\"before\":\"$BEFORE\"}"
+  _assert_exit "domain: another spelling of $spelled matches" 0
+done
+_stage_finding domain-only-pkg 2024.1rc2
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "domain: another pre-release still blocks" 1
+
 # D7. Only the files sync-domain-deps.sh installs count: not a commented-out
 #     pin, not a `_`-prefixed directory, not a requirements.txt elsewhere.
 _domain_repo "# domain-only-pkg==1.0.0"

@@ -75,6 +75,10 @@ trap "rm -f '$constraints' '$resolved'" EXIT INT TERM
 uv export --project "$repo_root" --all-packages --all-groups --frozen \
   --no-emit-workspace --no-hashes --quiet --output-file "$constraints"
 
+# An entry the export marks for another platform (`colorama ; sys_platform ==
+# 'win32'`) holds nothing here, so a domain needing it would float.
+run_python "$script_dir/domain_requirements.py" --unmark-constraints "$constraints"
+
 # The closure must be pinned too: whatever the resolver would pick that neither
 # the lock nor a domain file names would float from run to run. Resolved for the
 # same default interpreter and platform the install below uses; the caller's

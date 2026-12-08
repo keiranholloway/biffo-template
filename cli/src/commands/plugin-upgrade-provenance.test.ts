@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RegistryPluginEntry } from '../adapters/registry/index.js'
 import { PLUGIN_PROVENANCE_FILENAME } from '../lib/plugin-provenance.js'
+import { addGitRemote, makeGitClone } from '../test-utils/plugin-clone.js'
 import { makeTmpDir } from '../test-utils/tmp.js'
 import { runPluginUpgrade } from './plugin-upgrade.js'
 
@@ -122,8 +123,30 @@ describe('runPluginUpgrade — provenance (#1547)', () => {
     expect(record).toMatchObject({ origin: localDir, sha: null, ref: null, inTree: false })
   })
 
+  it("records a --local clone's remote URL over a previously recorded path (#2606)", async () => {
+    const localDir = makeLocalPluginDir()
+    const sha = await makeGitClone(localDir)
+    const deps = {
+      registry: makeRegistryMock() as never,
+      git: makeGitMock(makeClonedPluginDir()) as never,
+      migrations: makeMigrationsMock() as never,
+    }
+    const options = { local: localDir, dryRun: false, force: true, cwd: projectRoot }
+
+    await runPluginUpgrade(undefined, options, deps)
+    expect(readProvenanceFile(projectRoot, 'widgets')['origin']).toBe(localDir)
+
+    const remote = 'https://git.example.com/acme/widgets.git'
+    await addGitRemote(localDir, 'origin', remote)
+    await runPluginUpgrade(undefined, options, deps)
+
+    const record = readProvenanceFile(projectRoot, 'widgets')
+    expect(record).toMatchObject({ origin: remote, sha, ref: 'main', inTree: false })
+  })
+
   it('writes in-tree provenance when --local points at its own installed location', async () => {
     const installedDir = join(projectRoot, 'services', 'widgets')
+    await makeGitClone(projectRoot, 'https://git.example.com/acme/instance.git')
     const registry = makeRegistryMock()
     const git = makeGitMock(makeClonedPluginDir())
     const migrations = makeMigrationsMock()
@@ -135,7 +158,7 @@ describe('runPluginUpgrade — provenance (#1547)', () => {
     )
 
     const record = readProvenanceFile(projectRoot, 'widgets')
-    expect(record['inTree']).toBe(true)
+    expect(record).toMatchObject({ origin: 'services/widgets', inTree: true })
   })
 
   it('does not rewrite provenance (or its timestamp) on a byte-identical --local refresh', async () => {

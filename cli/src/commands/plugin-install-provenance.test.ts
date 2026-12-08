@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RegistryPluginEntry } from '../adapters/registry/index.js'
 import { PLUGIN_PROVENANCE_FILENAME } from '../lib/plugin-provenance.js'
+import { makeGitClone } from '../test-utils/plugin-clone.js'
 import { makeTmpDir } from '../test-utils/tmp.js'
 import { runPluginInstall } from './plugin-install.js'
 
@@ -133,10 +134,30 @@ describe('runPluginInstall — provenance (#1547)', () => {
     rmSync(local, { recursive: true, force: true })
   })
 
+  it("records a --local clone's remote URL, with the checkout's sha and ref (#2606)", async () => {
+    const local = makeClonedPluginDir()
+    const remote = 'https://git.example.com/acme/widgets.git'
+    const sha = await makeGitClone(local, remote)
+
+    await runPluginInstall(
+      undefined,
+      { local, dryRun: false, cwd: projectRoot },
+      {
+        registry: makeRegistryMock() as never,
+        git: makeGitMock('') as never,
+        migrations: makeMigrationsMock() as never,
+      },
+    )
+
+    const record = readProvenanceFile(projectRoot, 'widgets')
+    expect(record).toMatchObject({ origin: remote, sha, ref: 'main', inTree: false })
+  })
+
   it('writes in-tree provenance (no external source) when --local points at services/<name>/ itself', async () => {
     const inTree = join(projectRoot, 'services', 'widgets')
     mkdirSync(inTree, { recursive: true })
     writeFileSync(join(inTree, 'biffo.plugin.json'), JSON.stringify(VALID_MANIFEST))
+    await makeGitClone(projectRoot, 'https://git.example.com/acme/instance.git')
     const git = makeGitMock('')
 
     await runPluginInstall(
@@ -150,7 +171,7 @@ describe('runPluginInstall — provenance (#1547)', () => {
     )
 
     const record = readProvenanceFile(projectRoot, 'widgets')
-    expect(record['inTree']).toBe(true)
+    expect(record).toMatchObject({ origin: 'services/widgets', inTree: true })
     expect(record['sha']).toBeNull()
   })
 

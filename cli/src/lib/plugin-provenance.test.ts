@@ -1,7 +1,8 @@
 import { execa } from 'execa'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { addGitRemote, makeGitClone } from '../test-utils/plugin-clone.js'
 import { makeTmpDir } from '../test-utils/tmp.js'
 import {
   PLUGIN_PROVENANCE_FILENAME,
@@ -104,6 +105,85 @@ describe('resolveLocalProvenance', () => {
     expect(record.sha).toBe(expectedSha.trim())
     expect(record.ref).not.toBeNull()
     expect(record.inTree).toBe(false)
+  })
+})
+
+describe('resolveLocalProvenance — remote URL as origin (#2606)', () => {
+  const URL_ = 'https://git.example.com/acme/widgets.git'
+
+  async function originFor(remoteUrl: string): Promise<{ dir: string; origin: string }> {
+    const dir = makeTmpDir('plugin-source')
+    await makeGitClone(dir, remoteUrl)
+    return { dir, origin: (await resolveLocalProvenance(dir, dir)).origin }
+  }
+
+  it("records a clone's origin remote, with sha and ref from the local checkout", async () => {
+    const dir = makeTmpDir('plugin-source')
+    const sha = await makeGitClone(dir, URL_)
+
+    const record = await resolveLocalProvenance(dir, dir)
+
+    expect(record).toMatchObject({ origin: URL_, sha, ref: 'main', inTree: false })
+  })
+
+  it('keeps the path for a clone with no remote', async () => {
+    const dir = makeTmpDir('plugin-source')
+    await makeGitClone(dir)
+    expect((await resolveLocalProvenance(dir, dir)).origin).toBe(dir)
+  })
+
+  it('uses the only remote when it is not named origin', async () => {
+    const dir = makeTmpDir('plugin-source')
+    await makeGitClone(dir)
+    await addGitRemote(dir, 'upstream', URL_)
+    expect((await resolveLocalProvenance(dir, dir)).origin).toBe(URL_)
+  })
+
+  it("does not record an enclosing repository's remote for a directory inside it", async () => {
+    const outer = makeTmpDir('instance')
+    const inner = join(outer, 'vendor', 'widgets')
+    mkdirSync(inner, { recursive: true })
+    writeFileSync(join(inner, 'biffo.plugin.json'), '{}')
+    await makeGitClone(outer, URL_)
+
+    expect((await resolveLocalProvenance(inner, inner)).origin).toBe(inner)
+  })
+
+  it('ignores an inherited GIT_DIR pointing at another repository', async () => {
+    const other = makeTmpDir('instance')
+    await makeGitClone(other, URL_)
+    const dir = makeTmpDir('plugin-source')
+
+    vi.stubEnv('GIT_DIR', join(other, '.git'))
+    try {
+      const record = await resolveLocalProvenance(dir, dir)
+      expect(record).toMatchObject({ origin: dir, sha: null })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it.each([
+    ['https://user:s3cret-token@git.example.com/acme/widgets.git', URL_],
+    ['https://s3cret-token@git.example.com/acme/widgets.git', URL_],
+    ['https://git.example.com/acme/widgets.git?token=s3cret-token', URL_],
+    [
+      'ssh://git:s3cret-token@git.example.com/acme/widgets.git',
+      'ssh://git@git.example.com/acme/widgets.git',
+    ],
+    ['git@git.example.com:acme/widgets.git', 'git@git.example.com:acme/widgets.git'],
+  ])('records %s without credentials', async (remote, expected) => {
+    expect((await originFor(remote)).origin).toBe(expected)
+  })
+
+  it.each([
+    '/srv/mirrors/widgets.git',
+    '../widgets.git',
+    'file:///srv/mirrors/widgets.git',
+    'user:s3cret-token@git.example.com:acme/widgets.git',
+  ])('keeps the source path when the remote is %s', async (remote) => {
+    const { dir, origin } = await originFor(remote)
+    expect(origin).toBe(dir)
   })
 })
 

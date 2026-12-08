@@ -90,6 +90,12 @@ regenerates the Alembic migration **only if the table set actually changed**
 confirmation prompt, `--dry-run` prints what would happen without touching
 anything — same flags as the registry path.
 
+Both `--local` commands record where the copy came from in
+`services/<name>/.biffo-plugin-provenance.json`. If the directory is the top
+level of a git clone with a remote (`origin`, or the only one), the recorded
+origin is that remote's URL, with any embedded credentials removed; otherwise it
+is the directory's path.
+
 ## What a plugin looks like
 
 A plugin repo (or just a directory) has a `biffo.plugin.json` at its root and, optionally, `src/` for its own non-CRUD code and `terraform/` for infra. The **manifest is the only part the Core API needs** — it's what gets bundled into the Lambda and turned into routes.

@@ -40,6 +40,7 @@ import type { RegistryAdapter } from '../adapters/registry/index.js'
 import { isGitWorkingTree, listGitFiles, LOCAL_COPY_EXCLUDES } from './plugin-source-copy.js'
 import {
   PLUGIN_PROVENANCE_FILENAME,
+  isFetchableUrl,
   readProvenance,
   type PluginProvenance,
 } from './plugin-provenance.js'
@@ -237,10 +238,6 @@ async function checkOnePlugin(
   }
 
   return checkViaContentDiff(name, pluginDir, registryRepo, { isLocalDir: false }, git)
-}
-
-function isFetchableUrl(origin: string): boolean {
-  return /^(https?|git|ssh):\/\//.test(origin) || /^[^/\\]+@[^:]+:/.test(origin)
 }
 
 async function checkViaProvenance(

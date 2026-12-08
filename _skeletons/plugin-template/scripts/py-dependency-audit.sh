@@ -89,7 +89,9 @@
 # outside a PR there is no "diff" to attribute a finding to, so the
 # classification does not apply and every finding blocks exactly as before
 # — which is the correct behaviour for dev itself (#1671 fixed dev's own red
-# by bumping the lockfile, not by reclassifying it away).
+# by bumping the lockfile, not by reclassifying it away). The messages say
+# that no base-branch comparison applies to the event, rather than naming a
+# diff that does not exist (#2588).
 #
 # `origin/$GITHUB_BASE_REF` must already be a resolvable local ref for the
 # comparison to run at all — the `python` job's checkout uses
@@ -243,6 +245,9 @@ audit_deps() {
           if [ "$verdict" = "pre-existing" ]; then
             preexisting_count=$((preexisting_count + 1))
             echo "::warning::${label}: ${finding_pkg}@${finding_ver} has an advisory but is unchanged from ${BASE_REMOTE_REF}'s lockfile — pre-existing, not introduced by this diff (#1673)."
+          elif [ -z "${GITHUB_BASE_REF:-}" ]; then
+            introduced_count=$((introduced_count + 1))
+            echo "::error::${label}: ${finding_pkg}@${finding_ver} has an advisory — no base-branch comparison applies to this event, so it blocks."
           else
             introduced_count=$((introduced_count + 1))
             echo "::error::${label}: ${finding_pkg}@${finding_ver} — new to this tree or upgraded to this version by this diff (or a base-branch comparison was not possible)."
@@ -266,7 +271,11 @@ audit_deps() {
         rm -f "$dump_file"
 
         if [ "$introduced_count" -gt 0 ]; then
-          echo "::error::${label}: ${introduced_count} vulnerability(ies) introduced or upgraded by this diff (${preexisting_count} more pre-existing, not counted against it)."
+          if [ -z "${GITHUB_BASE_REF:-}" ]; then
+            echo "::error::${label}: ${introduced_count} vulnerability(ies) found; no base-branch comparison applies to this event, so every finding blocks."
+          else
+            echo "::error::${label}: ${introduced_count} vulnerability(ies) introduced or upgraded by this diff (${preexisting_count} more pre-existing, not counted against it)."
+          fi
           return 1
         fi
 

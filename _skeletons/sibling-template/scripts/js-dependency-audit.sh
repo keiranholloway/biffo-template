@@ -96,7 +96,9 @@
 # outside a PR there is no "diff" to attribute a finding to, so every finding
 # blocks exactly as before (the correct behaviour for `dev` itself, and for
 # the scheduled base-branch scan added alongside this file in #2040, which
-# wants every current finding reported, not just new ones).
+# wants every current finding reported, not just new ones). The messages say
+# that no base-branch comparison applies to the event, rather than naming a
+# diff that does not exist (#2588).
 #
 # `origin/$GITHUB_BASE_REF` must already be a resolvable local ref for the
 # comparison to run at all — the `js` job's checkout uses `fetch-depth: 0`
@@ -299,6 +301,9 @@ audit_dir() {
           if [ "$base_available" -eq 1 ] && grep -qxF "$f_id" "$base_ids_file" 2>/dev/null; then
             preexisting_count=$((preexisting_count + 1))
             echo "::warning::${label}: ${f_mod} advisory ${f_id} (${f_sev}) is already present in ${BASE_REMOTE_REF}'s lockfile — pre-existing, not introduced by this diff (#2040)."
+          elif [ -z "${GITHUB_BASE_REF:-}" ]; then
+            introduced_count=$((introduced_count + 1))
+            echo "::error::${label}: ${f_mod} advisory ${f_id} (${f_sev}) — no base-branch comparison applies to this event, so it blocks."
           else
             introduced_count=$((introduced_count + 1))
             echo "::error::${label}: ${f_mod} advisory ${f_id} (${f_sev}) — new to this tree, or a version this diff introduced/upgraded (or a base-branch comparison was not possible)."
@@ -310,12 +315,22 @@ audit_dir() {
         printf '%s' "$out" | jq '.advisories // .metadata.vulnerabilities' 2>/dev/null | head -c 4000
 
         if [ "$introduced_count" -gt 0 ]; then
-          echo "::error::${label}: ${introduced_count} critical/high advisory(ies) introduced or upgraded by this diff across ${total} package(s) (${preexisting_count} more pre-existing, not counted against it); registry answered ${seen_at}."
+          if [ -z "${GITHUB_BASE_REF:-}" ]; then
+            echo "::error::${label}: ${introduced_count} critical/high advisory(ies) across ${total} package(s); no base-branch comparison applies to this event, so every finding blocks; registry answered ${seen_at}."
+          else
+            echo "::error::${label}: ${introduced_count} critical/high advisory(ies) introduced or upgraded by this diff across ${total} package(s) (${preexisting_count} more pre-existing, not counted against it); registry answered ${seen_at}."
+          fi
           echo "fail" >"$resultfile"
           return 1
         fi
 
-        echo "${label}: ${preexisting_count} critical/high advisory(ies) found, all pre-existing on ${BASE_REMOTE_REF:-the base branch} and unrelated to this diff — not blocking (#2040); registry answered ${seen_at}."
+        # Reached with no base ref only when the counts are non-zero but no
+        # advisory is itemised, so there is nothing to call pre-existing.
+        if [ -z "${GITHUB_BASE_REF:-}" ]; then
+          echo "${label}: no critical/high advisory itemised in the audit output, and no base-branch comparison applies to this event — not blocking; registry answered ${seen_at}."
+        else
+          echo "${label}: ${preexisting_count} critical/high advisory(ies) found, all pre-existing on ${BASE_REMOTE_REF:-the base branch} and unrelated to this diff — not blocking (#2040); registry answered ${seen_at}."
+        fi
         echo "ok" >"$resultfile"
         return 0
       fi

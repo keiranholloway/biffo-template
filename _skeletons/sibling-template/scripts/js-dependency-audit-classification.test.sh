@@ -135,6 +135,11 @@ cat > "$STUB_DIR/output-ignored.json" <<'JSON'
 {"metadata":{"vulnerabilities":{"critical":0,"high":1,"moderate":0,"low":0},"totalDependencies":5},"advisories":{}}
 JSON
 
+# Counts only, no `.advisories` key at all.
+cat > "$STUB_DIR/output-unitemised.json" <<'JSON'
+{"metadata":{"vulnerabilities":{"critical":0,"high":1,"moderate":0,"low":0},"totalDependencies":5}}
+JSON
+
 # --- repo scaffolding --------------------------------------------------------
 # One workspace-level pnpm-lock.yaml so discovery finds exactly one tree,
 # matching the real incident (the workspace root, not a vendored tree).
@@ -224,6 +229,20 @@ _assert_output_contains() {
   fi
 }
 
+_assert_output_not_contains() {
+  name=$1
+  needle=$2
+  if grep -qF "$needle" "$OUT_FILE"; then
+    echo "FAIL: $name -- expected output NOT to mention '$needle'"
+    echo "--- output ---"
+    cat "$OUT_FILE"
+    echo "--------------"
+    FAILURES=$((FAILURES + 1))
+  else
+    echo "PASS: $name does not mention '$needle'"
+  fi
+}
+
 # ==============================================================================
 # Case table (must-NOT-block first, then must-block), each run against the
 # real target script -- not a reimplementation of its logic.
@@ -238,13 +257,16 @@ _run dev
 _assert_exit "pre-existing, advisory unchanged by diff" 0
 _assert_output_contains "pre-existing case names it as pre-existing" "pre-existing"
 _assert_output_contains "pre-existing case cites #2040" "#2040"
+_assert_output_contains "pre-existing per-finding line (PR wording)" "pre-existing, not introduced by this diff"
+_assert_output_contains "pre-existing summary line (PR wording)" "all pre-existing on origin/dev and unrelated to this diff"
 
 # 2. INTRODUCED via upgrade: base had a clean lockfile, this diff's
 #    pnpm-lock.yaml moved it to the flagged version. Must block.
 _init_repo "clean" "vuln-a"
 _run dev
 _assert_exit "introduced by upgrade" 1
-_assert_output_contains "introduced-by-upgrade case names it as introduced" "introduced or upgraded by this diff"
+_assert_output_contains "introduced per-finding line (PR wording)" "or a version this diff introduced/upgraded"
+_assert_output_contains "introduced summary line (PR wording)" "introduced or upgraded by this diff"
 
 # 3. INTRODUCED via new dependency: base's lockfile carries no such package
 #    at all; this diff added it at an already-vulnerable version. For the
@@ -270,6 +292,9 @@ _assert_output_contains "new-dependency case names it as introduced" "introduced
 _init_repo "vuln-a" "vuln-a"
 _run ""
 _assert_exit "no PR context -- always blocks" 1
+_assert_output_contains "no PR context per-finding line" "GHSA-test-0001 (high) — no base-branch comparison applies to this event"
+_assert_output_contains "no PR context summary line" "1 critical/high advisory(ies) across 5 package(s); no base-branch comparison applies to this event"
+_assert_output_not_contains "no PR context blames no diff" "this diff"
 
 # 5. PR context, but the base ref cannot be resolved locally (e.g. a shallow
 #    checkout, or a distributed copy running where fetch-depth: 0 was not
@@ -306,6 +331,13 @@ _init_repo "ignored" "ignored"
 _run dev
 _assert_exit "ignoreGhsas-suppressed advisory does not block" 0
 _assert_output_contains "ignored case reports 0 high" "0 critical, 0 high"
+
+# 9. Counts with no itemised advisory, no PR context: the summary line must not
+#    mention a diff or a base branch's findings either (#2588).
+_init_repo "unitemised" "unitemised"
+_run ""
+_assert_output_contains "unitemised, no PR context" "no base-branch comparison applies to this event"
+_assert_output_not_contains "unitemised, no PR context blames no diff" "this diff"
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

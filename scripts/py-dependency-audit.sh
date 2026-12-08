@@ -231,6 +231,15 @@ audit_deps() {
     if printf '%s' "$out" | jq -e '.dependencies' >/dev/null 2>&1; then
       vuln_count="$(printf '%s' "$out" | jq '[.dependencies[].vulns[]?] | length')"
       pkg_count="$(printf '%s' "$out" | jq '.dependencies | length')"
+      # A count jq could not produce is empty, which fails the `-gt 0` test
+      # below and would report the tree clean (#2591).
+      case "${vuln_count:-x}" in
+        *[!0-9]*)
+          echo "::error::${label}: could not read the vulnerability count from the audit output, so this is INCONCLUSIVE and BLOCKS (#2591); advisory source answered ${seen_at}."
+          inconclusive=$((inconclusive + 1))
+          return 0
+          ;;
+      esac
       if [ "$vuln_count" -gt 0 ]; then
         introduced_count=0
         preexisting_count=0
@@ -269,6 +278,16 @@ audit_deps() {
         printf '%s' "$out" | jq '[.dependencies[] | select(.vulns | length > 0)]' 2>/dev/null > "$dump_file"
         head -c 4000 "$dump_file"
         rm -f "$dump_file"
+
+        # Every vulnerable package counted must have been classified above.
+        # One that was not is neither introduced nor pre-existing, and must not
+        # fall through to a pass (#2591).
+        vuln_pkg_count="$(printf '%s' "$out" | jq '[.dependencies[] | select(.vulns | length > 0)] | length')"
+        unclassified_count=$((vuln_pkg_count - introduced_count - preexisting_count))
+        if [ "$unclassified_count" -gt 0 ]; then
+          echo "::error::${label}: ${unclassified_count} vulnerable package(s) counted but not itemised, so they cannot be classified — blocking (#2591)."
+          return 1
+        fi
 
         if [ "$introduced_count" -gt 0 ]; then
           if [ -z "${GITHUB_BASE_REF:-}" ]; then

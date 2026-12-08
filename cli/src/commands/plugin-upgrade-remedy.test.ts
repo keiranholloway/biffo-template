@@ -16,9 +16,9 @@ const WORKFLOW = join(import.meta.dirname, '../../../.github/workflows/plugin-st
 function workflowRemedy(repoSlug: string): string {
   const lines = readFileSync(WORKFLOW, 'utf8')
     .split('\n')
-    .filter((l) => l.trim().startsWith('"npx @biffo/cli plugin upgrade'))
+    .filter((l) => /^"[^"]*(biffo\.sh|@biffo\/cli\S*) plugin upgrade /.test(l.trim()))
   expect(lines).toHaveLength(1)
-  const m = /"(npx @biffo\/cli plugin upgrade[^"]*)"/.exec(lines[0] as string)
+  const m = /"([^"]* plugin upgrade [^"]*)"/.exec(lines[0] as string)
   expect(m).not.toBeNull()
   return (m as RegExpExecArray)[1]!.replace(/\$\{repo_slug\}/g, repoSlug)
 }
@@ -26,7 +26,9 @@ function workflowRemedy(repoSlug: string): string {
 describe('plugin-staleness remedy', () => {
   it('prints the exact non-interactive --local refresh command', () => {
     expect(workflowRemedy('biffo-plugin-idea-scout')).toBe(
-      'npx @biffo/cli plugin upgrade --local ../biffo-plugin-idea-scout --force --non-interactive',
+      // scripts/biffo.sh runs the CLI pinned to the instance's core version; a bare
+      // `npx @biffo/cli` would run a stale global install.
+      'sh scripts/biffo.sh plugin upgrade --local ../biffo-plugin-idea-scout --force --non-interactive',
     )
   })
 

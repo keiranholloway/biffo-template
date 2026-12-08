@@ -127,7 +127,11 @@ export function coreStalenessBody(finding: CoreStalenessFinding, runUrl: string)
     '',
     '```',
     'git clone --filter=blob:none https://github.com/keiranholloway/biffo-template "$TMPDIR/biffo-template"',
-    'npx @biffo/cli core upgrade --template-repo "$TMPDIR/biffo-template" --apply --no-push',
+    // Resolved when run, not when filed: this issue stays open across releases.
+    // One variable feeds both the CLI version and `--to`, so they cannot differ,
+    // and naming a version stops `npx` using a stale global install.
+    `version=$(git -C "$TMPDIR/biffo-template" tag --list '${CORE_TAG_PREFIX}*' --sort=-v:refname | sed -n '1s/^${CORE_TAG_PREFIX}//p')`,
+    'npx --yes "@biffo/cli@${version:?no core-v tag in the clone}" core upgrade --template-repo "$TMPDIR/biffo-template" --to "$version" --apply --no-push',
     '```',
     '',
     "This command makes the upgrade's own mechanical commit. Do not hand-merge template files. " +

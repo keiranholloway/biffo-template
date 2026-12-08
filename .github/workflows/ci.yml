@@ -462,8 +462,8 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: sh scripts/biffo.sh check pipe-trap
       # plugin-staleness-report.yml files one issue per stale (instance,
-      # plugin) pair, and the remedy in each body is `cd <instance> && npx
-      # @biffo/cli plugin upgrade ...` — so the issue belongs in the instance,
+      # plugin) pair, and the remedy in each body is `cd <instance> && sh
+      # scripts/biffo.sh plugin upgrade ...` — so the issue belongs in the instance,
       # never in the repo that detected the drift. Until #2076 it had no
       # `--repo` at all, so `gh` defaulted to this repo and all three live
       # findings (#2068/#2069/#2070) sat here, where their own remedy cannot

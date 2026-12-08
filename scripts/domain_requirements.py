@@ -28,6 +28,12 @@ resolution they cannot participate in. That is the whole supply-chain argument:
   (a legible, early failure in CI), and would in any case be impossible to
   install at a different version because the core export constrains it — uv
   fails the deploy rather than overwriting core's copy in the package directory.
+  The one exception is a name the lock only installs off Linux (``colorama``,
+  for Windows): core does not ship it, so a domain may declare it, at the lock's
+  version.
+* The export marks such an entry ``; sys_platform == 'win32'``, which would hold
+  nothing on Linux, so ``sync-domain-deps.sh`` drops the marker from every name
+  the export lists at one version (``--unmark-constraints``).
 * A domain **cannot silently pull a core dependency's transitives to a different
   version** either. Those are covered by the same constraint file, so a domain
   whose transitive closure disagrees with core's lock is a hard, loud
@@ -64,6 +70,9 @@ Usage::
 
     python scripts/domain_requirements.py --check   # validate; exit 1 on any error
     python scripts/domain_requirements.py --list    # print each file, one per line
+    python scripts/domain_requirements.py --unmark-constraints EXPORT
+        # rewrite the `uv export` constraint file so single-version pins apply
+        # on every platform
     python scripts/domain_requirements.py --check-closure RESOLVED
         # RESOLVED is `uv pip compile` output for those files; exit 1 if it needs
         # anything neither uv.lock nor a domain file pins
@@ -99,6 +108,11 @@ def normalize(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def _lock_packages(lock_path: Path | None = None) -> list[dict]:
+    path = lock_path if lock_path is not None else WORKSPACE_LOCK
+    return tomllib.loads(path.read_text(encoding="utf-8")).get("package", [])
+
+
 def locked_distributions(lock_path: Path | None = None) -> set[str]:
     """Every distribution name in the workspace lock, normalized.
 
@@ -107,12 +121,89 @@ def locked_distributions(lock_path: Path | None = None) -> set[str]:
     restating it — at any version, in any group — is the shadowing case. Being
     over-broad here costs a domain nothing (the package is already installed and
     importable); being under-broad would let a dev-group name through and back
-    into the package directory at a version nobody reviewed.
+    into the package directory at a version nobody reviewed. `check()` excepts
+    only what `off_linux_distributions` names, which is not installed at all.
     """
-    path = lock_path if lock_path is not None else WORKSPACE_LOCK
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    packages = data.get("package", [])
-    return {normalize(str(p["name"])) for p in packages if "name" in p}
+    return {normalize(str(p["name"])) for p in _lock_packages(lock_path) if "name" in p}
+
+
+def locked_versions(lock_path: Path | None = None) -> dict[str, set[str]]:
+    """The version(s) the lock holds for each name, as `_version_key`s."""
+    versions: dict[str, set[str]] = {}
+    for package in _lock_packages(lock_path):
+        if "name" in package:
+            held = versions.setdefault(normalize(str(package["name"])), set())
+            if "version" in package:
+                held.add(_version_key(str(package["version"])))
+    return versions
+
+
+# Marker terms that are false wherever the domain layer installs (CI, Lambda).
+_FALSE_ON_LINUX = {
+    "sys_platform == 'win32'",
+    "sys_platform == 'darwin'",
+    "sys_platform == 'emscripten'",
+    "platform_system == 'Windows'",
+    "platform_system == 'Darwin'",
+    "os_name == 'nt'",
+    "implementation_name == 'PyPy'",
+    "platform_python_implementation == 'PyPy'",
+}
+
+
+def _false_on_linux(marker: str) -> bool:
+    """Only what can be told without a marker evaluator: a conjunction with a
+    false term. Anything else counts as installed, which keeps it core's."""
+    if " or " in marker:
+        return False
+    return any(term.strip() in _FALSE_ON_LINUX for term in marker.split(" and "))
+
+
+def off_linux_distributions(lock_path: Path | None = None) -> set[str]:
+    """Locked names that core never installs on Linux: every dependency on them
+    is marked for another platform, or comes from such a package."""
+    incoming: dict[str, list[tuple[str, str]]] = {}
+    for package in _lock_packages(lock_path):
+        edges = list(package.get("dependencies", []))
+        for table in ("optional-dependencies", "dev-dependencies"):
+            for group in package.get(table, {}).values():
+                edges.extend(group)
+        for edge in edges:
+            incoming.setdefault(normalize(str(edge["name"])), []).append(
+                (normalize(str(package["name"])), str(edge.get("marker", "")))
+            )
+
+    excluded: set[str] = set()
+    while True:
+        found = {
+            name
+            for name, edges in incoming.items()
+            if all(parent in excluded or _false_on_linux(marker) for parent, marker in edges)
+        }
+        if found == excluded:
+            return excluded
+        excluded = found
+
+
+def unmark_constraints(path: Path) -> None:
+    """Drop the environment marker from every constraint whose name the export
+    lists at one version, so that version holds on this platform too: `colorama
+    ==0.4.6 ; sys_platform == 'win32'` constrains nothing on Linux, and a domain
+    dependency needing colorama would float. A name listed at several versions
+    keeps its markers, which are what tells them apart.
+    """
+    lines = path.read_text(encoding="utf-8").splitlines()
+    pins: dict[int, tuple[str, str]] = {}
+    versions: dict[str, set[str]] = {}
+    for index, line in enumerate(lines):
+        parsed = _parse_line(_strip_comment(line))
+        if not isinstance(parsed, str):
+            pins[index] = parsed
+            versions.setdefault(normalize(parsed[0]), set()).add(_version_key(parsed[1]))
+    for index, (name, version) in pins.items():
+        if len(versions[normalize(name)]) == 1:
+            lines[index] = f"{name}=={version}"
+    path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
 
 
 def requirement_files(domains_dir: Path | None = None) -> list[Path]:
@@ -169,7 +260,8 @@ def check(
     if not files:
         return errors
 
-    locked = locked_distributions(lock_path)
+    locked = locked_versions(lock_path)
+    off_linux = off_linux_distributions(lock_path)
     # normalized name -> (version, domain) of the first domain to claim it
     claimed: dict[str, tuple[str, str]] = {}
 
@@ -187,7 +279,15 @@ def check(
             name, version = parsed
             key = normalize(name)
 
-            if key in locked:
+            if key in off_linux and key in locked:
+                if _version_key(version) not in locked[key]:
+                    errors.append(
+                        f"{where}: {name}=={version} disagrees with uv.lock, which holds "
+                        f"{name} at {', '.join(sorted(locked[key]))} for another platform. "
+                        "Pin that version."
+                    )
+                    continue
+            elif key in locked:
                 errors.append(
                     f"{where}: {name!r} is already resolved in uv.lock, so it is a CORE "
                     "dependency and not a domain's to pin. Import it — it is already "
@@ -198,7 +298,7 @@ def check(
                 continue
 
             previous = claimed.get(key)
-            if previous is not None and previous[0] != version:
+            if previous is not None and _version_key(previous[0]) != _version_key(version):
                 errors.append(
                     f"{where}: {name}=={version} conflicts with {name}=={previous[0]} "
                     f"declared by domain {previous[1]!r}. Two domains sharing a "
@@ -213,13 +313,39 @@ def check(
     return errors
 
 
+# PEP 440's own permissive pattern, so every spelling it equates compares equal.
+_VERSION_RE = re.compile(
+    r"^v?(?:(?P<epoch>\d+)!)?(?P<release>\d+(?:\.\d+)*)"
+    r"(?:[-_.]?(?P<pre>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<pre_n>\d+)?)?"
+    r"(?:-(?P<post_bare>\d+)|[-_.]?(?P<post>post|rev|r)[-_.]?(?P<post_n>\d+)?)?"
+    r"(?:[-_.]?(?P<dev>dev)[-_.]?(?P<dev_n>\d+)?)?"
+    r"(?:\+(?P<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?$"
+)
+_PRE_SPELLINGS = {"alpha": "a", "beta": "b", "c": "rc", "pre": "rc", "preview": "rc"}
+
+
 def _version_key(version: str) -> str:
-    """Enough of PEP 440 equality to match a pin against uv's output: `==2.0`
-    resolves to, and is printed as, `2.0.0`."""
-    match = re.match(r"^v?(\d+(?:\.\d+)*)(.*)$", version.lower())
+    """One spelling per PEP 440 version: `2024.01` is `2024.1`, `1.0.0-rc1` is
+    `1rc1`. Text that is not a PEP 440 version is only lower-cased."""
+    match = _VERSION_RE.match(version.strip().lower())
     if match is None:
-        return version.lower()
-    return re.sub(r"(\.0+)+$", "", match.group(1)) + match.group(2)
+        return version.strip().lower()
+    release = [int(part) for part in match["release"].split(".")]
+    while len(release) > 1 and release[-1] == 0:
+        release.pop()
+    key = ".".join(map(str, release))
+    if int(match["epoch"] or 0):
+        key = f"{int(match['epoch'])}!{key}"
+    if match["pre"]:
+        key += f"{_PRE_SPELLINGS.get(match['pre'], match['pre'])}{int(match['pre_n'] or 0)}"
+    if match["post"] or match["post_bare"]:
+        key += f".post{int(match['post_bare'] or match['post_n'] or 0)}"
+    if match["dev"]:
+        key += f".dev{int(match['dev_n'] or 0)}"
+    if match["local"]:
+        parts = re.split(r"[-_.]", match["local"])
+        key += "+" + ".".join(str(int(p)) if p.isdigit() else p for p in parts)
+    return key
 
 
 def check_closure(
@@ -230,12 +356,13 @@ def check_closure(
     """Every distribution in `resolved` (the `uv pip compile` output for the
     domain files, constrained by the core export) that nothing pins.
 
-    A name in `uv.lock` is held by the constraint file. Anything else must be
-    pinned in a domain file at the version that resolved. Comparing the version,
-    not only the name, covers a pin whose environment marker excludes this
-    platform: it does not hold the version here, so drift from it fails.
+    A version `uv.lock` holds is held by the constraint file. Anything else must
+    be pinned in a domain file at the version that resolved. Comparing the
+    version, not only the name, covers a lock entry or a pin whose environment
+    marker excludes this platform: it does not hold the version here, so drift
+    from it fails.
     """
-    locked = locked_distributions(lock_path)
+    locked = locked_versions(lock_path)
     pinned: set[tuple[str, str]] = set()
     for path in requirement_files(domains_dir):
         for raw_line in path.read_text(encoding="utf-8").splitlines():
@@ -254,7 +381,20 @@ def check_closure(
             continue
         name, version = parsed
         key = normalize(name)
-        if key not in locked and (key, _version_key(version)) not in pinned:
+        held = locked.get(key)
+        # A locked entry with no version (a dynamic workspace member) is core's.
+        if held is not None and (not held or _version_key(version) in held):
+            continue
+        if (key, _version_key(version)) in pinned:
+            continue
+        if held:
+            errors.append(
+                f"{name}=={version} is needed by the domain layer, but uv.lock holds "
+                f"{name} at {', '.join(sorted(held))} and that constraint did not apply "
+                "on this platform, so its version could change without any commit. "
+                "The core lock has to cover this platform."
+            )
+        else:
             errors.append(
                 f"{name}=={version} is needed by the domain layer but is neither in "
                 "uv.lock nor pinned in a domain requirements.txt, so its version could "
@@ -270,6 +410,12 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--check", action="store_true", help="validate; exit 1 on any error")
     group.add_argument("--list", action="store_true", help="print each requirements file")
     group.add_argument(
+        "--unmark-constraints",
+        type=Path,
+        metavar="EXPORT",
+        help="make single-version constraints apply on every platform",
+    )
+    group.add_argument(
         "--check-closure",
         type=Path,
         metavar="RESOLVED",
@@ -280,6 +426,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.list:
         for path in requirement_files():
             print(path)
+        return 0
+    if args.unmark_constraints:
+        unmark_constraints(args.unmark_constraints)
         return 0
 
     errors = check() if args.check else check_closure(args.check_closure)

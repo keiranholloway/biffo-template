@@ -163,8 +163,8 @@ _lockfile_version_for() {
 # package `$1` at version `$2`. `sync-domain-deps.sh` installs those files into
 # the workspace environment on top of uv.lock, so a package only a domain needs
 # is in no lockfile and read as new on every run (#2596). The files are the ones
-# `domain_requirements.py` lists. Names compare as PEP 503 and `2.0` equals
-# `2.0.0`, because these files are written by hand or by another tool, unlike
+# `domain_requirements.py` lists. Names compare as PEP 503 and versions as PEP
+# 440 (`2.0` equals `2.0.0`), because these files are written by hand or by another tool, unlike
 # uv.lock. A transitive dependency a file leaves unpinned has no base version
 # to compare, so it still blocks.
 DOMAINS_PATH="services/api/src/api/domains"
@@ -178,9 +178,52 @@ _pinned_by_base_domain() {
       done > "$pins_file"
   awk -v name="$1" -v version="$2" '
     function dist(n) { n = tolower(n); gsub(/[-_.]+/, "-", n); return n }
-    function release(v) {
-      if (v ~ /^[0-9]+(\.[0-9]+)*$/) while (sub(/\.0$/, "", v)) {}
-      return v
+    function num(n) { sub(/^0+/, "", n); return n == "" ? "0" : n }
+    # One spelling per PEP 440 version, as `_version_key` in
+    # domain_requirements.py does; the skeletons do not ship that module.
+    function canon(v,    key, loc, part, count, i, word, n) {
+      v = tolower(v)
+      sub(/^v/, "", v)
+      if (i = index(v, "+")) {
+        count = split(substr(v, i + 1), part, /[-_.]/)
+        for (n = 1; n <= count; n++)
+          loc = loc (n > 1 ? "." : "+") (part[n] ~ /^[0-9]+$/ ? num(part[n]) : part[n])
+        v = substr(v, 1, i - 1)
+      }
+      if (match(v, /^[0-9]+!/)) {
+        n = num(substr(v, 1, RLENGTH - 1))
+        if (n != "0") key = n "!"
+        v = substr(v, RLENGTH + 1)
+      }
+      if (!match(v, /^[0-9]+(\.[0-9]+)*/)) return key v loc
+      count = split(substr(v, 1, RLENGTH), part, ".")
+      v = substr(v, RLENGTH + 1)
+      while (count > 1 && num(part[count]) == "0") count--
+      for (i = 1; i <= count; i++) key = key (i > 1 ? "." : "") num(part[i])
+      while (v != "") {
+        if (match(v, /^-[0-9]+/)) {
+          word = "post"
+          n = substr(v, 2, RLENGTH - 1)
+          v = substr(v, RLENGTH + 1)
+        } else {
+          sub(/^[-_.]/, "", v)
+          if (!match(v, /^[a-z]+/)) break
+          word = substr(v, 1, RLENGTH)
+          v = substr(v, RLENGTH + 1)
+          n = ""
+          if (match(v, /^[-_.]?[0-9]+/)) {
+            n = substr(v, 1, RLENGTH)
+            sub(/^[-_.]/, "", n)
+            v = substr(v, RLENGTH + 1)
+          }
+          if (word == "alpha") word = "a"
+          else if (word == "beta") word = "b"
+          else if (word == "c" || word == "pre" || word == "preview") word = "rc"
+          else if (word == "rev" || word == "r") word = "post"
+        }
+        key = key "." word num(n)
+      }
+      return key v loc
     }
     {
       sub(/#.*/, "")
@@ -188,7 +231,7 @@ _pinned_by_base_domain() {
       gsub(/[ \t\r]/, "")
       if (split($0, pin, "==") != 2) next
       sub(/\[.*\]/, "", pin[1])
-      if (dist(pin[1]) == dist(name) && release(pin[2]) == release(version)) found = 1
+      if (dist(pin[1]) == dist(name) && canon(pin[2]) == canon(version)) found = 1
     }
     END { exit !found }
   ' "$pins_file"

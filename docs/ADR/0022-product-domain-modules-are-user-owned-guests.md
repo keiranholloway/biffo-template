@@ -167,7 +167,9 @@ meaning exactly what #410 made it mean. The domain's requirements file *is* its
 lockfile: fully pinned, reviewable in a diff, generated with `uv pip compile`.
 And because `ci.yml` installs it into the same venv, `pip-audit` sees it —
 domain dependencies are advisory-scanned like core's, rather than being a set
-nobody ever looked at.
+nobody ever looked at. "Fully pinned" covers the transitive closure:
+`sync-domain-deps.sh` resolves it before installing and fails on any distribution
+that is neither in `uv.lock` nor pinned in a domain file.
 
 **What this deliberately does not do.** It does not let a domain hold a different
 version of a package core already has. That is not an oversight; two copies of

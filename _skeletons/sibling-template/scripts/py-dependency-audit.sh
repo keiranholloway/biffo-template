@@ -83,6 +83,11 @@
 # tells a PR that upgrades a DIFFERENT package into a vulnerable version
 # apart from one that never touches the flagged package at all.
 #
+# The installed workspace environment also holds the product-domain layer
+# `sync-domain-deps.sh` adds from `domains/<name>/requirements.txt`, so a
+# package absent from the base lockfile is compared against those files on the
+# base commit too (#2596).
+#
 # `GITHUB_BASE_REF` is the base branch name and is set ONLY for a
 # `pull_request`/`pull_request_target` event. A `push` (including the push to
 # `dev` that follows a merge) and a `merge_group` run have no base branch, but
@@ -154,16 +159,58 @@ _lockfile_version_for() {
   '
 }
 
-# Classify one (package, version) finding as "introduced" (blocks) or
-# "pre-existing" (does not) by comparing against the SAME tree's uv.lock on
-# the base commit (the PR's base branch, or what a push started from). `$1`
-# name, `$2` the version pip-audit flagged, `$3` the tree's uv.lock path
-# relative to the repo root. Always prints "introduced" — the old, safe behaviour — when a comparison cannot be made
-# at all: no base for this event, or the base does not resolve locally.
+# Succeeds if a product-domain requirements file on the base commit pins
+# package `$1` at version `$2`. `sync-domain-deps.sh` installs those files into
+# the workspace environment on top of uv.lock, so a package only a domain needs
+# is in no lockfile and read as new on every run (#2596). The files are the ones
+# `domain_requirements.py` lists. Names compare as PEP 503 and `2.0` equals
+# `2.0.0`, because these files are written by hand or by another tool, unlike
+# uv.lock. A transitive dependency a file leaves unpinned has no base version
+# to compare, so it still blocks.
+DOMAINS_PATH="services/api/src/api/domains"
+_pinned_by_base_domain() {
+  pins_file="$(mktemp)"
+  git -C "$REPO_ROOT" ls-tree -r --name-only "$BASE_REMOTE_REF" -- "$DOMAINS_PATH" 2>/dev/null \
+    | grep -E "^${DOMAINS_PATH}/[^_/][^/]*/requirements\.txt\$" \
+    | while IFS= read -r pins_path; do
+        git -C "$REPO_ROOT" show "${BASE_REMOTE_REF}:${pins_path}" 2>/dev/null
+        echo
+      done > "$pins_file"
+  awk -v name="$1" -v version="$2" '
+    function dist(n) { n = tolower(n); gsub(/[-_.]+/, "-", n); return n }
+    function release(v) {
+      if (v ~ /^[0-9]+(\.[0-9]+)*$/) while (sub(/\.0$/, "", v)) {}
+      return v
+    }
+    {
+      sub(/#.*/, "")
+      sub(/;.*/, "")
+      gsub(/[ \t\r]/, "")
+      if (split($0, pin, "==") != 2) next
+      sub(/\[.*\]/, "", pin[1])
+      if (dist(pin[1]) == dist(name) && release(pin[2]) == release(version)) found = 1
+    }
+    END { exit !found }
+  ' "$pins_file"
+  pins_rc=$?
+  rm -f "$pins_file"
+  return "$pins_rc"
+}
+
+# Classify one (package, version) finding as "introduced" (blocks),
+# "pre-existing" or "pre-existing-domain" (neither does) by comparing against
+# the SAME tree's uv.lock on the base commit (the PR's base branch, or what a
+# push started from). `$1` name, `$2` the version pip-audit flagged, `$3` the
+# tree's uv.lock path relative to the repo root, `$4` the pip-audit selection
+# flags — empty for the installed workspace environment, the only place domain
+# requirements apply. Always prints "introduced" — the old, safe behaviour —
+# when a comparison cannot be made at all: no base for this event, or the base
+# does not resolve locally.
 _classify_finding() {
   finding_name="$1"
   finding_version="$2"
   finding_lockfile_relpath="$3"
+  finding_selection="$4"
 
   if [ "$COMPARE_MODE" -ne 1 ]; then
     printf 'introduced'
@@ -188,6 +235,9 @@ _classify_finding() {
   rm -f "$base_lock_file"
   if [ -n "$base_version" ] && [ "$base_version" = "$finding_version" ]; then
     printf 'pre-existing'
+  elif [ -z "$base_version" ] && [ -z "$finding_selection" ] \
+    && _pinned_by_base_domain "$finding_name" "$finding_version"; then
+    printf 'pre-existing-domain'
   else
     printf 'introduced'
   fi
@@ -256,10 +306,12 @@ audit_deps() {
         # and lose every update the instant it exits.
         while IFS="$(printf '\t')" read -r finding_pkg finding_ver; do
           [ -z "$finding_pkg" ] && continue
-          verdict="$(_classify_finding "$finding_pkg" "$finding_ver" "$lockfile_relpath")"
-          if [ "$verdict" = "pre-existing" ]; then
+          verdict="$(_classify_finding "$finding_pkg" "$finding_ver" "$lockfile_relpath" "$extra")"
+          if [ "$verdict" = "pre-existing" ] || [ "$verdict" = "pre-existing-domain" ]; then
             preexisting_count=$((preexisting_count + 1))
-            echo "::warning::${label}: ${finding_pkg}@${finding_ver} has an advisory but is unchanged from ${BASE_REMOTE_REF}'s lockfile — pre-existing, not introduced by ${CHANGE_LABEL} (#1673)."
+            pinned_in="lockfile"
+            [ "$verdict" = "pre-existing-domain" ] && pinned_in="product-domain requirements"
+            echo "::warning::${label}: ${finding_pkg}@${finding_ver} has an advisory but is unchanged from ${BASE_REMOTE_REF}'s ${pinned_in} — pre-existing, not introduced by ${CHANGE_LABEL} (#1673)."
           elif [ -z "$CHANGE_LABEL" ]; then
             introduced_count=$((introduced_count + 1))
             echo "::error::${label}: ${finding_pkg}@${finding_ver} has an advisory — no base-branch comparison applies to this event, so it blocks."

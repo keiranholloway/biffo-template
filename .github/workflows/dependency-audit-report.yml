@@ -151,6 +151,13 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: uv sync --all-groups --locked --python 3.13
 
+      # The product-domain layer ships in the Lambda but is not in uv.lock, and
+      # `uv sync` uninstalls it. The per-PR/push audit treats an unchanged
+      # domain pin as pre-existing (#2596), so this scan is what reports it.
+      - name: Product-domain dependencies
+        if: ${{ !cancelled() && steps.install_py.outcome == 'success' }}
+        run: sh scripts/sync-domain-deps.sh
+
       # Authoritative pass/fail/inconclusive signal, exactly the hardened
       # scripts every PR's `js`/`python` job already runs -- no
       # GITHUB_BASE_REF is set here (this is a schedule/workflow_dispatch

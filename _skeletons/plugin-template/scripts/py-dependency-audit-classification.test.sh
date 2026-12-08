@@ -456,6 +456,114 @@ _assert_exit "merge_group: introduced finding blocks" 1
 _assert_output_contains "merge_group: names the queue entry" "upgraded to this version by this merge group"
 
 # ============================================================================
+# PRODUCT-DOMAIN requirements (#2596). `sync-domain-deps.sh` installs
+# `domains/<name>/requirements.txt` into the audited environment, and none of
+# it is in uv.lock -- so every advisory against such a package read as new.
+# ============================================================================
+DOMAINS=services/api/src/api/domains
+
+_domain_pins() {
+  # $1 = domain directory name, remaining args = requirements.txt lines
+  dp_dir="$REPO_DIR/$DOMAINS/$1"
+  shift
+  mkdir -p "$dp_dir"
+  printf '%s\n' "$@" > "$dp_dir/requirements.txt"
+}
+
+_domain_repo() {
+  # Base commit: a core lock, plus one domain pinning `$@`.
+  _init_repo "26.2.1" "26.2.1" pip
+  _domain_pins geo "$@"
+  _commit_all "dev before the push"
+  _land_on_dev
+  BEFORE=$(_head_sha)
+}
+
+# D1. The reported repro: a push that touches nothing. Must not block.
+_domain_repo "domain-only-pkg==1.0.0"
+_commit_all "unrelated change"
+_land_on_dev
+_stage_finding domain-only-pkg 1.0.0
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "domain: unchanged pin does not block a push" 0
+_assert_output_contains "domain: names where the pin was found" "domain-only-pkg@1.0.0 has an advisory but is unchanged from $BEFORE's product-domain requirements"
+
+# D2. The same on a PR and in the merge queue.
+_run dev
+_assert_exit "domain: unchanged pin does not block a PR" 0
+_run_event merge_group "{\"merge_group\":{\"base_sha\":\"$BEFORE\"}}"
+_assert_exit "domain: unchanged pin does not block a merge group" 0
+
+# D3. With nothing to compare against, it still blocks.
+_run_event schedule "{}"
+_assert_exit "domain: scheduled scan still reports it" 1
+_run_event push "{\"before\":\"$ZERO_SHA\"}"
+_assert_exit "domain: unresolvable base still blocks" 1
+_run "some-branch-that-was-never-fetched"
+_assert_exit "domain: unresolvable PR base still blocks" 1
+
+# D4. The push upgrades the domain pin into the flagged version.
+_domain_repo "domain-only-pkg==0.9.0"
+_domain_pins geo "domain-only-pkg==1.0.0"
+_commit_all "upgrade the domain pin"
+_land_on_dev
+_stage_finding domain-only-pkg 1.0.0
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "domain: upgrade into a vulnerable version blocks" 1
+_assert_output_contains "domain: upgrade named" "domain-only-pkg@1.0.0 — new to this tree or upgraded to this version by this push"
+
+# D5. The push adds the package: to an existing file, then in a new domain.
+_domain_repo "something-else==1.0.0"
+_domain_pins geo "something-else==1.0.0" "domain-only-pkg==1.0.0"
+_commit_all "add a vulnerable domain dependency"
+_stage_finding domain-only-pkg 1.0.0
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "domain: newly added dependency blocks" 1
+_domain_repo "something-else==1.0.0"
+_domain_pins billing "domain-only-pkg==1.0.0"
+_commit_all "add a domain with a vulnerable dependency"
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "domain: newly added domain blocks" 1
+
+# D6. A pin is matched as the installer reads it: any spelling of the name
+#     (PEP 503), extras, markers, comments, CRLF, a later domain, `2.0` for
+#     an installed 2.0.0.
+_domain_repo "# first domain" "unrelated==3.0"
+_domain_pins zeta "Domain_Only.Pkg[extra]==2.0 ; python_version >= \"3.13\"  # why" \
+  "crlf-pkg==1.0.0$(printf '\r')"
+_commit_all "dev before the push"
+BEFORE=$(_head_sha)
+_stage_finding domain-only-pkg 2.0.0
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "domain: normalised name and version match" 0
+_stage_finding crlf-pkg 1.0.0
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "domain: CRLF file matches" 0
+_stage_finding domain-only-pkg 2.0.1
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "domain: a different version still blocks" 1
+
+# D7. Only the files sync-domain-deps.sh installs count: not a commented-out
+#     pin, not a `_`-prefixed directory, not a requirements.txt elsewhere.
+_domain_repo "# domain-only-pkg==1.0.0"
+_domain_pins _scratch "domain-only-pkg==1.0.0"
+_domain_pins geo/nested "domain-only-pkg==1.0.0"
+printf 'domain-only-pkg==1.0.0\n' > "$REPO_DIR/requirements.txt"
+_commit_all "dev before the push"
+BEFORE=$(_head_sha)
+_stage_finding domain-only-pkg 1.0.0
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "domain: files that are never installed excuse nothing" 1
+
+# D8. A core package upgraded by the push is judged by uv.lock alone.
+_domain_repo "pip==26.1.2"
+_write_lock "$REPO_DIR/uv.lock" pip "26.1.2"
+_commit_all "upgrade pip into the advisory"
+_stage_finding pip 26.1.2
+_run_event push "{\"before\":\"$BEFORE\"}"
+_assert_exit "domain: does not override the base uv.lock version" 1
+
+# ============================================================================
 # uv WORKSPACE MEMBERS (#2120). The export and the classification must read
 # the SAME lockfile. `uv export` run inside a workspace member resolves the
 # WORKSPACE ROOT's uv.lock, not <member>/uv.lock; the classifier then compared
@@ -631,6 +739,19 @@ PYP
   _run dev
   _assert_exit "workspace member: PR bumping own lock into an advisory blocks" 1
   _assert_output_contains "workspace member: regression named as introduced" "introduced"
+
+  # Domain requirements are installed into the workspace environment only, so
+  # they excuse nothing in a tree audited from its own lockfile (#2596).
+  _ws_repo "4.14.2" "4.14.2" "4.14.2"
+  _domain_pins geo "anyio==4.14.1"
+  # The member's base lock must not hold anyio at all for the case to bite.
+  sed -i 's/^name = "anyio"$/name = "not-anyio"/' "$REPO_DIR/services/m/uv.lock"
+  _commit_all "base: domain pins anyio, member lock does not"
+  _land_on_dev
+  _ws_lock "$REPO_DIR/services/m/uv.lock" "4.14.1" member
+  _commit_all "member lock gains the vulnerable anyio"
+  _run dev
+  _assert_exit "domain pin does not excuse another tree's finding" 1
 
   # 11. A scratch directory INSIDE the repository would put the workspace root
   #     back above the staged copy and silently restore the wrong-lock export.

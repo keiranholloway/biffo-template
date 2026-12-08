@@ -67,7 +67,10 @@ shapely==2.0.6
 numpy==2.2.1  # needed by shapely, and not in uv.lock
 ```
 
-Generate it rather than hand-editing, so the transitive closure is pinned too:
+Generate it rather than hand-editing, so the transitive closure is pinned too.
+The dependency audit tells an old advisory from one your change introduced by
+comparing these pins with the base commit's; a transitive dependency left
+unpinned has nothing to compare, so an advisory against it blocks every run:
 
 ```bash
 uv pip compile services/api/src/api/domains/<name>/requirements.in \

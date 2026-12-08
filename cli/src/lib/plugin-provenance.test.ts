@@ -139,14 +139,19 @@ describe('resolveLocalProvenance — remote URL as origin (#2606)', () => {
     expect((await resolveLocalProvenance(dir, dir)).origin).toBe(URL_)
   })
 
-  it("does not record an enclosing repository's remote for a directory inside it", async () => {
+  it('takes no origin, sha or ref from a repository that merely encloses the source', async () => {
     const outer = makeTmpDir('instance')
     const inner = join(outer, 'vendor', 'widgets')
     mkdirSync(inner, { recursive: true })
     writeFileSync(join(inner, 'biffo.plugin.json'), '{}')
     await makeGitClone(outer, URL_)
 
-    expect((await resolveLocalProvenance(inner, inner)).origin).toBe(inner)
+    expect(await resolveLocalProvenance(inner, inner)).toMatchObject({
+      origin: inner,
+      sha: null,
+      ref: null,
+      inTree: false,
+    })
   })
 
   it('ignores an inherited GIT_DIR pointing at another repository', async () => {

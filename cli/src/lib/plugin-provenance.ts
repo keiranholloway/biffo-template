@@ -23,7 +23,8 @@
  * A `--local` source is not guaranteed to be a git checkout at all —
  * `biffo plugin create` does not `git init` one, and nothing requires a
  * directory passed to `--local` to be a repo. `resolveLocalProvenance`
- * reflects that: `sha`/`ref` come back `null` rather than invented. The
+ * reflects that: `sha`/`ref` come back `null` rather than invented, or taken
+ * from some other repository the directory merely sits inside. The
  * registry path can't read a SHA off disk either, for a different reason —
  * `GitAdapter.cloneToTemp` strips `.git` from the clone before install/
  * upgrade ever see it (see its own docstring) — so `resolveRegistryProvenance`
@@ -165,9 +166,11 @@ export function inTreePluginProvenance(relTargetDir: string): PluginProvenance {
 /**
  * Resolves provenance from a local, on-disk `--local` source directory that
  * is NOT the in-tree case — install/upgrade's own working copy, still on
- * disk at call time. Honest by construction: a source that is not itself a
- * git working tree has no SHA/ref to record, and this returns `null` for
- * both rather than fabricating one.
+ * disk at call time. Honest by construction: a source that is not the top of
+ * its own git working tree has no SHA/ref to record, and this returns `null`
+ * for both rather than fabricating one. A directory that merely sits inside
+ * some other repository must not claim that repository's HEAD, branch or
+ * remote: staleness would compare them against the plugin's own history.
  *
  * `path` is only the recorded origin of last resort. When the source is a
  * clone with a fetchable remote, that URL is recorded instead: the directory
@@ -178,7 +181,7 @@ export async function resolveLocalProvenance(
   path: string,
 ): Promise<PluginProvenance> {
   const recordedAt = new Date().toISOString()
-  if (!(await isGitWorkingTree(sourceDir))) {
+  if (!(await isTopOfWorkingTree(sourceDir))) {
     return { origin: path, ref: null, sha: null, recordedAt, inTree: false }
   }
   const origin = (await cloneRemoteUrl(sourceDir)) ?? path
@@ -220,14 +223,9 @@ export function isFetchableUrl(origin: string): boolean {
 
 /**
  * The remote URL to record for the clone at `dir`, or null when there is none
- * worth recording. `dir` must be the top of its own working tree: a directory
- * that merely sits inside some other repository must not claim that
- * repository's remote. Uses `origin`, else the only remote there is.
+ * worth recording. Uses `origin`, else the only remote there is.
  */
 async function cloneRemoteUrl(dir: string): Promise<string | null> {
-  // --show-prefix is empty at the top level, which tryGit reports as null; so
-  // is a failure, but the caller has already established this is a work tree.
-  if ((await tryGit(dir, ['rev-parse', '--show-prefix'])) !== null) return null
   const remotes = (await tryGit(dir, ['remote']))?.split('\n') ?? []
   const remote = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : null
   if (!remote) return null
@@ -262,8 +260,11 @@ function committableRemoteUrl(url: string): string | null {
  * for that repository instead of the one at `cwd`. */
 const OWN_REPO_ENV = { GIT_DIR: undefined, GIT_WORK_TREE: undefined }
 
-async function isGitWorkingTree(dir: string): Promise<boolean> {
-  return (await tryGit(dir, ['rev-parse', '--is-inside-work-tree'])) !== null
+async function isTopOfWorkingTree(dir: string): Promise<boolean> {
+  // --show-prefix prints an empty line at the top level, which tryGit trims
+  // away; in a subdirectory it follows "true" with the path from the top.
+  const out = await tryGit(dir, ['rev-parse', '--is-inside-work-tree', '--show-prefix'])
+  return out === 'true'
 }
 
 async function tryGit(cwd: string, args: string[]): Promise<string | null> {

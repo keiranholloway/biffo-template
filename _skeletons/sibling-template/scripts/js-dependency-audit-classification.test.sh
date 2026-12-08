@@ -135,9 +135,19 @@ cat > "$STUB_DIR/output-ignored.json" <<'JSON'
 {"metadata":{"vulnerabilities":{"critical":0,"high":1,"moderate":0,"low":0},"totalDependencies":5},"advisories":{}}
 JSON
 
-# Counts only, no `.advisories` key at all.
+# Counts only, no `.advisories` key at all (#2591's repro).
 cat > "$STUB_DIR/output-unitemised.json" <<'JSON'
-{"metadata":{"vulnerabilities":{"critical":0,"high":1,"moderate":0,"low":0},"totalDependencies":5}}
+{"metadata":{"vulnerabilities":{"high":2,"critical":1},"totalDependencies":5}}
+JSON
+
+# An advisory carrying neither id, so it cannot be matched against the base.
+cat > "$STUB_DIR/output-no-id.json" <<'JSON'
+{"metadata":{"vulnerabilities":{"critical":0,"high":1},"totalDependencies":5},"advisories":{"1":{"severity":"high","module_name":"vuln-pkg-a"}}}
+JSON
+
+# Counts jq cannot read.
+cat > "$STUB_DIR/output-unreadable.json" <<'JSON'
+{"metadata":{"vulnerabilities":true,"totalDependencies":5}}
 JSON
 
 # --- repo scaffolding --------------------------------------------------------
@@ -332,12 +342,33 @@ _run dev
 _assert_exit "ignoreGhsas-suppressed advisory does not block" 0
 _assert_output_contains "ignored case reports 0 high" "0 critical, 0 high"
 
-# 9. Counts with no itemised advisory, no PR context: the summary line must not
-#    mention a diff or a base branch's findings either (#2588).
+# 9. Counts with no itemised advisory cannot be classified, so they block on
+#    every event (#2591) -- including a PR whose base reports the same counts,
+#    which must not read as pre-existing. No PR context: no mention of a diff
+#    (#2588).
 _init_repo "unitemised" "unitemised"
 _run ""
-_assert_output_contains "unitemised, no PR context" "no base-branch comparison applies to this event"
+_assert_exit "unitemised counts, no PR context -- blocks" 1
+_assert_output_contains "unitemised, no PR context" "3 critical/high advisory(ies) counted but not itemised"
 _assert_output_not_contains "unitemised, no PR context blames no diff" "this diff"
+_assert_output_not_contains "unitemised, no PR context claims no clean run" "0 blocking findings"
+
+_run dev
+_assert_exit "unitemised counts, PR context -- blocks" 1
+_assert_output_contains "unitemised, PR context" "3 critical/high advisory(ies) counted but not itemised"
+_assert_output_not_contains "unitemised, PR context is not pre-existing" "pre-existing"
+
+# 10. An advisory with no id must not match another id-less one on the base.
+_init_repo "no-id" "no-id"
+_run dev
+_assert_exit "advisory with no id -- blocks" 1
+_assert_output_contains "advisory with no id" "1 critical/high advisory(ies) counted but not itemised"
+
+# 11. Counts that cannot be read at all are inconclusive, not zero.
+_init_repo "unreadable" "unreadable"
+_run dev
+_assert_exit "unreadable counts -- inconclusive" 2
+_assert_output_contains "unreadable counts" "could not read the critical/high counts"
 
 # ==============================================================================
 # PUSH and MERGE-QUEUE runs (#2593). No GITHUB_BASE_REF, but the event payload

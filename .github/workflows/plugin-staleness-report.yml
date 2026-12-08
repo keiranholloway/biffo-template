@@ -390,7 +390,7 @@ jobs:
       #
       # Every issue this workflow files belongs in the repo that must do the
       # work, which is NEVER this one: the remedy in each body is `cd
-      # <instance> && npx @biffo/cli plugin upgrade ...`. `github.token` is
+      # <instance> && sh scripts/biffo.sh plugin upgrade ...`. `github.token` is
       # scoped to the repository the job runs in, so `--repo <other>` with it
       # is a 403 -- adding `--repo` without changing the identity would have
       # turned a wrongly-filed issue into no issue at all.
@@ -574,7 +574,7 @@ jobs:
                   '```' \
                   "git clone ${source} ../${repo_slug}   # if you do not already have it checked out" \
                   "cd ${instance}" \
-                  "npx @biffo/cli plugin upgrade --local ../${repo_slug} --force --non-interactive" \
+                  "sh scripts/biffo.sh plugin upgrade --local ../${repo_slug} --force --non-interactive" \
                   '```')
                 ;;
               *)

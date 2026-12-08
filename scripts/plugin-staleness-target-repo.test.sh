@@ -6,7 +6,7 @@
 # ## What went wrong
 #
 # `.github/workflows/plugin-staleness-report.yml` built a per-(instance,
-# plugin) issue whose remedy is `cd <instance> && npx @biffo/cli plugin
+# plugin) issue whose remedy is `cd <instance> && sh scripts/biffo.sh plugin
 # upgrade ...`, then ran `gh issue create` with no `--repo`. `gh` defaults to
 # the repository the job runs in, so every one of those issues landed in
 # biffo-template -- the one repo where that remedy cannot be run. Three were

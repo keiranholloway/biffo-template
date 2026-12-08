@@ -176,7 +176,7 @@ export function getLatestCoreVersion(fromDir?: string): string {
       `Installed from npm, the package's own version answers this. In a template checkout the ` +
       `tags do — so a checkout with none (a shallow CI clone, or a source download with no git ` +
       `history) cannot say which core it is. Run \`git fetch --tags\` and retry, or use the ` +
-      `published CLI (\`npx @biffo/cli\`), whose version is stamped at publish.`,
+      `published CLI (\`npx @biffo/cli@latest\`), whose version is stamped at publish.`,
   )
 }
 

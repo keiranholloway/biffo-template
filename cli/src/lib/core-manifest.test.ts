@@ -189,6 +189,13 @@ describe('real repo core-manifest.json', () => {
     expect(isTemplateOwned('biffo.core.json', manifest)).toBe(false)
   })
 
+  it('owns docs/guides/ so core upgrade keeps instance guides current (#2613)', () => {
+    const manifest = readCoreManifest(repoRoot)
+    expect(isTemplateOwned('docs/guides/plugins.md', manifest)).toBe(true)
+    // The grant is the guides only: an instance's decision record stays its own.
+    expect(isTemplateOwned('docs/ADR/0001-instance-decision.md', manifest)).toBe(false)
+  })
+
   it('owns .gitleaks.toml so Secret Scan rules + allowlists distribute to instances (#516)', () => {
     const manifest = readCoreManifest(repoRoot)
     // The template ships the scan rules and the code they must not flag, so it

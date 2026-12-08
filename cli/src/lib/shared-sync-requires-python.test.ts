@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   makeTemplateCheckout,
@@ -51,7 +51,11 @@ const CANONICAL_CONTENT = '#!/usr/bin/env python3\nprint("canonical guard")\n'
  * depth, mirroring a real sibling's `services/api/pyproject.toml` rather than
  * a root-only one (scripts/verify.sh's own `py_dirs()` exists because a
  * root-only check silently skipped every sibling, #855). */
-function makeSatellite(estate: string, name: string, opts: { hasPython?: boolean } = {}): string {
+function makeSatellite(
+  estate: string,
+  name: string,
+  opts: { hasPython?: boolean; files?: Record<string, string>; subject?: string } = {},
+): string {
   const origin = join(estate, `${name}.git`)
   mkdirSync(origin, { recursive: true })
   execFileSync('git', ['init', '--bare', '--initial-branch=dev', origin], { stdio: 'pipe' })
@@ -65,8 +69,12 @@ function makeSatellite(estate: string, name: string, opts: { hasPython?: boolean
   }
   writeSatelliteBridge(dir)
   writeFileSync(join(dir, '.gitignore'), '.worktrees/\n')
+  for (const [path, content] of Object.entries(opts.files ?? {})) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), content)
+  }
   git(dir, 'add', '-A')
-  git(dir, 'commit', '-qm', 'chore: fixture satellite')
+  git(dir, 'commit', '-qm', opts.subject ?? 'chore: fixture satellite')
   git(dir, 'push', 'origin', 'dev')
   return dir
 }
@@ -179,5 +187,116 @@ describe('shared-sync.sh requiresPython (#1958)', () => {
     // the one path named in the manifest, not the whole round.
     expect(pushedFile(satNoPython, 'scripts/verify.sh')).not.toBeNull()
     expect(pushedFile(satHasPython, 'scripts/verify.sh')).not.toBeNull()
+  }, 120_000)
+})
+
+const AUDIT = 'scripts/py-dependency-audit.sh'
+const AUDIT_TEST = 'scripts/py-dependency-audit-classification.test.sh'
+const PIN = '.python-version'
+const HELD = { [PY_FILE]: 'stale\n', [AUDIT]: '#!/bin/sh\n' }
+const SYNC_SUBJECT = 'chore(shared): sync template-shared files (#7)'
+
+/** A template distributing every Python-only path, an estate, and a `gh` stub. */
+function makeCleanupFixture(name: string, excludes: Record<string, string> = {}) {
+  const root = makeTmpDir(name)
+  const estate = join(root, 'estate')
+  mkdirSync(estate, { recursive: true })
+  const paths = [PY_FILE, AUDIT, AUDIT_TEST, PIN]
+  const template = makeTemplateCheckout(root, {
+    manifest: { files: ['scripts/verify.sh', ...paths], requiresPython: paths, excludes },
+    files: Object.fromEntries(paths.map((p) => [p, CANONICAL_CONTENT])),
+  })
+  const logFile = join(root, 'gh-calls.log')
+  writeFileSync(logFile, '')
+  const binDir = join(root, 'bin')
+  makeFakeGh(binDir, logFile)
+  const run = (...args: string[]): string => {
+    const res = spawnSync('sh', [sharedSyncIn(template), ...args, '--estate', estate], {
+      encoding: 'utf8',
+      cwd: template,
+      env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` },
+      timeout: 120_000,
+    })
+    return `${res.stdout ?? ''}${res.stderr ?? ''}`
+  }
+  return { estate, run, logFile }
+}
+
+describe('shared-sync.sh removes requiresPython copies from a repo with no Python', () => {
+  it('reports them in --check and deletes them in the sync PR', () => {
+    const { estate, run, logFile } = makeCleanupFixture('no-python-remove')
+    const sat = makeSatellite(estate, 'sat', {
+      files: {
+        ...HELD,
+        [PIN]: '3.13\n',
+        // Comment mentions are not calls: tabsii-ui's JS audit has these.
+        'scripts/js-audit.sh': '#!/bin/sh\n# see py-dependency-audit.sh\n',
+      },
+      subject: SYNC_SUBJECT,
+    })
+
+    const check = run('--check')
+    for (const p of [PY_FILE, AUDIT, PIN]) expect(check).toContain(`${p}(no-python:remove)`)
+
+    const out = run()
+    expect(pushedFile(sat, 'scripts/verify.sh'), out).not.toBeNull()
+    for (const p of [PY_FILE, AUDIT, PIN]) expect(pushedFile(sat, p), out).toBeNull()
+    expect(readFileSync(logFile, 'utf8')).toContain('Removed, because this repo has no')
+  }, 120_000)
+
+  it('removes nothing from a repo with Python', () => {
+    const { estate, run } = makeCleanupFixture('has-python-no-remove')
+    const sat = makeSatellite(estate, 'sat', {
+      hasPython: true,
+      files: HELD,
+      subject: SYNC_SUBJECT,
+    })
+
+    const out = run()
+    expect(out).not.toContain('(no-python:remove)')
+    expect(pushedFile(sat, PY_FILE), out).toBe(CANONICAL_CONTENT)
+    expect(pushedFile(sat, AUDIT), out).toBe(CANONICAL_CONTENT)
+  }, 120_000)
+
+  it('reports, and keeps, a file still being called and whatever that file calls', () => {
+    const { estate, run } = makeCleanupFixture('no-python-called')
+    const caller = `#!/bin/sh\nsh ${AUDIT}\n`
+    const sat = makeSatellite(estate, 'sat', {
+      files: {
+        ...HELD,
+        [AUDIT_TEST]: caller,
+        '.github/workflows/ci.yml': `steps:\n  - run: sh ${AUDIT_TEST}\n`,
+      },
+    })
+
+    const check = run('--check')
+    expect(check).toContain(`holds ${AUDIT_TEST}`)
+    expect(check).toContain('still called by .github/workflows/ci.yml')
+    expect(check).toContain(`still called by ${AUDIT_TEST}`)
+
+    const out = run()
+    expect(pushedFile(sat, AUDIT_TEST), out).toBe(caller)
+    expect(pushedFile(sat, AUDIT), out).toBe('#!/bin/sh\n')
+    expect(pushedFile(sat, PY_FILE), out).toBeNull()
+  }, 120_000)
+
+  it('keeps a .python-version the sync cannot be shown to have delivered', () => {
+    const { estate, run } = makeCleanupFixture('no-python-own-pin')
+    const sat = makeSatellite(estate, 'sat', { files: { [PIN]: '3.13\n' } })
+
+    const out = run()
+    expect(out).toContain(`holds ${PIN}`)
+    expect(pushedFile(sat, PIN), out).toBe('3.13\n')
+  }, 120_000)
+
+  it('leaves an excluded repo untouched', () => {
+    const { estate, run } = makeCleanupFixture('no-python-excluded', { 'sat-out': 'fixture' })
+    makeSatellite(estate, 'sat-in')
+    const out = makeSatellite(estate, 'sat-out', { files: HELD })
+
+    const log = run()
+    expect(log).toContain('sat-in')
+    expect(log).not.toContain('(no-python:remove)')
+    expect(pushedFile(out, 'scripts/verify.sh'), log).toBeNull()
   }, 120_000)
 })

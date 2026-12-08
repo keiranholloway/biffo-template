@@ -966,10 +966,108 @@ is_python_only() {
 has_python() {
   d="$1"
   base="$2"
-  _hp_tree=$(git -C "$d" ls-tree -r --name-only "origin/$base" 2>/dev/null)
+  # quotePath=false: a quoted non-ASCII path ends in `"` and would not match.
+  _hp_tree=$(git -c core.quotePath=false -C "$d" ls-tree -r --name-only "origin/$base" 2>/dev/null)
   _hp_rc=$?
   [ "$_hp_rc" -eq 0 ] || return 0
   printf '%s\n' "$_hp_tree" | grep -q '\(^\|/\)pyproject\.toml$'
+}
+
+# Copies a repo with NO Python still holds of `requiresPython` paths. The skip
+# above meant a copy delivered before it existed (#1958) was never updated,
+# removed or reported. One line per held path:
+#
+#   remove<TAB>path           deleted by this round's sync PR
+#   keep<TAB>path<TAB>why     reported only
+#
+# Prints nothing unless `has_python` says no, which it only does after a
+# SUCCESSFUL tree read -- a failed `git ls-tree` removes nothing.
+python_leftovers() {
+  _pl_d="$1"
+  _pl_ref="origin/$2"
+  has_python "$_pl_d" "$2" && return 0
+  _pl_remove=""
+  _pl_keep=""
+  for _pl_f in $REQUIRES_PYTHON; do
+    git -C "$_pl_d" cat-file -e "$_pl_ref:$_pl_f" 2>/dev/null || continue
+    # A repo may own an interpreter pin for its own reasons.
+    if [ "$_pl_f" = .python-version ] && ! sync_delivered "$_pl_d" "$_pl_ref" "$_pl_f"; then
+      _pl_keep="$_pl_keep$_pl_f$(printf '\t')the sync cannot be shown to have delivered it
+"
+      continue
+    fi
+    _pl_remove="$_pl_remove $_pl_f"
+  done
+  # Repeat until nothing changes: a file that is kept because something calls it
+  # is itself a caller of whatever it calls.
+  _pl_changed=1
+  while [ -n "$_pl_changed" ]; do
+    _pl_changed=""
+    _pl_next=""
+    for _pl_f in $_pl_remove; do
+      if _pl_by=$(called_by "$_pl_d" "$_pl_ref" "$_pl_f" "$_pl_remove"); then
+        _pl_keep="$_pl_keep$_pl_f$(printf '\t')$_pl_by
+"
+        _pl_changed=1
+      else
+        _pl_next="$_pl_next $_pl_f"
+      fi
+    done
+    _pl_remove="$_pl_next"
+  done
+  for _pl_f in $_pl_remove; do
+    printf 'remove\t%s\n' "$_pl_f"
+  done
+  printf '%s' "$_pl_keep" | while IFS= read -r _pl_line; do
+    printf 'keep\t%s\n' "$_pl_line"
+  done
+}
+
+# True only if the LAST commit to touch `$3` at `$2` is a sync commit (a squash
+# merge appends ` (#N)` to the subject). Edited since, or hand-written: no. A
+# shallow clone's boundary commit appears to add every file, so it proves
+# nothing.
+sync_delivered() {
+  _sd_sha=$(git -C "$1" log -1 --format=%H "$2" -- "$3" 2>/dev/null) || return 1
+  [ -n "$_sd_sha" ] || return 1
+  if [ "$(git -C "$1" rev-parse --is-shallow-repository 2>/dev/null)" != false ]; then
+    git -C "$1" rev-parse -q --verify "$_sd_sha^" >/dev/null 2>&1 || return 1
+  fi
+  case "$(git -C "$1" log -1 --format=%s "$_sd_sha" 2>/dev/null)" in
+    "chore(shared): sync template-shared files"*) return 0 ;;
+  esac
+  return 1
+}
+
+# True (and says by what) if the repo's own workflows or scripts at `$2` name
+# `$3` outside a comment line. `$4` lists the removal candidates, whose
+# references to themselves and each other do not count. A search that fails
+# counts as called: deleting on "cannot tell" is the wrong direction.
+called_by() {
+  _cb_hits=$(git -C "$1" grep -I -F -e "$(basename "$3")" "$2" -- \
+    '.github' '.githooks' '.husky' ':(glob)**/scripts/**' \
+    '*.sh' '*.bash' '*.js' '*.cjs' '*.mjs' '*.ts' '*.yml' '*.yaml' \
+    '*package.json' '*Makefile' '*justfile' '*Dockerfile' 2>/dev/null)
+  _cb_rc=$?
+  [ "$_cb_rc" -eq 1 ] && return 1
+  if [ "$_cb_rc" -ne 0 ]; then
+    printf 'could not search the repo for callers'
+    return 0
+  fi
+  _cb_by=$(printf '%s\n' "$_cb_hits" | CB_REF="$2:" CB_SKIP="$4" awk '
+    BEGIN { n = split(ENVIRON["CB_SKIP"], a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
+    {
+      line = substr($0, length(ENVIRON["CB_REF"]) + 1)
+      i = index(line, ":")
+      path = substr(line, 1, i - 1)
+      text = substr(line, i + 1)
+      if (path in skip) next
+      if (text ~ /^[[:space:]]*(#|\/\/|\/\*|\*[[:space:]])/) next
+      print path
+      exit
+    }')
+  [ -n "$_cb_by" ] || return 1
+  printf 'still called by %s' "$_cb_by"
 }
 
 # Sentinel `diff_files` returns when the clone could not be fetched at all,
@@ -1028,6 +1126,11 @@ diff_files() {
       out="$out $f"
     fi
   done
+  # Removable leftovers are drift: that is what makes the repo a ship target.
+  # Report-only ones are printed by the survey loop and are not.
+  out="$out$(python_leftovers "$d" "$base" | while IFS="$TAB" read -r _verb _path _why; do
+    [ "$_verb" != remove ] || printf ' %s(no-python:remove)' "$_path"
+  done)"
   # Conditional files: absent is NOT drift. A repo with no frontend is not
   # behind on a frontend file, and reporting it as such would make `--check`
   # permanently red in five repos that can never satisfy it.
@@ -2228,6 +2331,11 @@ stage_repo() {
     chmod +x "$wt/$f" 2>/dev/null
   done
 
+  # Delete what a repo with no Python still holds; `git add -A` below stages it.
+  python_leftovers "$d" "$base" | while IFS="$TAB" read -r _verb _path _why; do
+    [ "$_verb" != remove ] || git -C "$wt" rm -q -- "$_path"
+  done
+
   # Conditional files: overwrite where the repo already has one, never create.
   # No `mkdir -p` and no `chmod +x` -- the directory existing IS the condition,
   # and marking a TypeScript module executable would put a spurious mode change
@@ -2687,6 +2795,18 @@ $(printf '%s\n' "$OVERRIDES_FLOOR" | while IFS="$TAB" read -r _ov_t _ov_c; do
     done)"
   fi
 
+  # Deletions this PR carries, read from the commit itself.
+  removed_files=$(for f in $REQUIRES_PYTHON; do
+    git -C "$wt" diff --no-renames --diff-filter=D --name-only "origin/$base" HEAD -- "$f"
+  done | sed 's/.*/- `&`/')
+  if [ -n "$removed_files" ]; then
+    body_files="$body_files
+
+Removed, because this repo has no \`pyproject.toml\` anywhere (\`requiresPython\`) and nothing here calls them:
+
+$removed_files"
+  fi
+
   # --force-with-lease: this branch is regenerated from origin/<base> on every
   # run, so a previous sync's branch is legitimately replaced -- but the lease
   # still refuses if someone else has pushed to it.
@@ -2897,6 +3017,11 @@ for d in "$ESTATE"/*/; do
       continue
       ;;
   esac
+  python_leftovers "$d" "$(resolve_base "$d")" | while IFS="$TAB" read -r _verb _path _why; do
+    [ "$_verb" = keep ] || continue
+    printf '%-26s \033[33mholds %s\033[0m with no Python in the repo -- not removed: %s\n' \
+      "$label" "$_path" "$_why"
+  done
   if [ -z "$delta" ]; then
     current=$((current + 1))
     printf '%-26s \033[32mcurrent\033[0m\n' "$label"

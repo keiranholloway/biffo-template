@@ -113,6 +113,8 @@ _run() {
     STUB_DIR_ENV="$STUB_DIR"
     TMPDIR="$TMPROOT_DIR"
     export PATH STUB_DIR_ENV TMPDIR
+    # Unset, not inherited: the wording asserted below depends on it (#2588).
+    unset GITHUB_BASE_REF
     sh "$TARGET"
   ) >"$OUT_FILE" 2>&1
   LAST_RC=$?
@@ -173,7 +175,7 @@ _fail_json >"$STUB_DIR/output-$safe_a"
 _run
 _assert_exit "one tree fails -- blocks overall" 1
 _assert_output_contains "workspace still reported despite sibling failure" "pnpm audit (workspace: .): 0 critical, 0 high"
-_assert_output_contains "failing tree named" "2 critical/high advisory(ies) introduced or upgraded"
+_assert_output_contains "failing tree named" "2 critical/high advisory(ies) across 10 package(s); no base-branch comparison applies to this event"
 
 # 3. One vendored tree persistently returns unparseable output (simulating a
 #    registry hiccup), others clean -> INCONCLUSIVE-only, exits 2 (never 0 or

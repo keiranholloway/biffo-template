@@ -189,6 +189,20 @@ _assert_output_contains() {
   fi
 }
 
+_assert_output_not_contains() {
+  name=$1
+  needle=$2
+  if grep -qF "$needle" "$OUT_FILE"; then
+    echo "FAIL: $name -- expected output NOT to mention '$needle'"
+    echo "--- output ---"
+    cat "$OUT_FILE"
+    echo "--------------"
+    FAILURES=$((FAILURES + 1))
+  else
+    echo "PASS: $name does not mention '$needle'"
+  fi
+}
+
 # ============================================================================
 # Case table (must-NOT-block first, then must-block), each run against the
 # real target script -- not a reimplementation of its logic.
@@ -203,6 +217,8 @@ _run dev
 _assert_exit "pre-existing, version unchanged by diff" 0
 _assert_output_contains "pre-existing case names it as pre-existing" "pre-existing"
 _assert_output_contains "pre-existing case cites #1673" "#1673"
+_assert_output_contains "pre-existing per-finding line (PR wording)" "pre-existing, not introduced by this diff"
+_assert_output_contains "pre-existing summary line (PR wording)" "all pre-existing on origin/dev and unrelated to this diff"
 
 # 2. INTRODUCED via upgrade: base had a clean version, this diff's uv.lock
 #    moved it to the flagged version. Must block.
@@ -210,7 +226,8 @@ _init_repo "26.0.0" "26.1.2" pip
 _stage_finding pip 26.1.2
 _run dev
 _assert_exit "introduced by upgrade" 1
-_assert_output_contains "introduced-by-upgrade case names it as introduced" "introduced"
+_assert_output_contains "introduced per-finding line (PR wording)" "upgraded to this version by this diff"
+_assert_output_contains "introduced summary line (PR wording)" "1 vulnerability(ies) introduced or upgraded by this diff"
 
 # 3. INTRODUCED via new dependency: base's lockfile has no such package at
 #    all; this diff added it at an already-vulnerable version. Must block.
@@ -233,6 +250,9 @@ _init_repo "26.1.2" "26.1.2" pip
 _stage_finding pip 26.1.2
 _run ""
 _assert_exit "no PR context -- always blocks" 1
+_assert_output_contains "no PR context per-finding line" "pip@26.1.2 has an advisory — no base-branch comparison applies to this event"
+_assert_output_contains "no PR context summary line" "1 vulnerability(ies) found; no base-branch comparison applies to this event"
+_assert_output_not_contains "no PR context blames no diff" "this diff"
 
 # 5. PR context, but the base ref cannot be resolved locally (e.g. a shallow
 #    checkout, or a distributed copy running where fetch-depth: 0 was not

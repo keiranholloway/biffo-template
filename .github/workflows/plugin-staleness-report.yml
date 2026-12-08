@@ -280,8 +280,10 @@ jobs:
             echo "== ${slug} ==" >> "$log"
             checked_names="${checked_names}${checked_names:+, }${name}"
 
-            out=$("$theirs_dir/cli/node_modules/.bin/tsx" "$runner" "$theirs_dir" "${estate}/${name}" 2>>"$log")
-            rc=$?
+            # `|| rc=$?`, not a bare `rc=$?`: this step runs under `bash -e`, which
+            # would abort on a crashed check before any other instance was reached.
+            rc=0
+            out=$("$theirs_dir/cli/node_modules/.bin/tsx" "$runner" "$theirs_dir" "${estate}/${name}" 2>>"$log") || rc=$?
             if [ "$rc" -ne 0 ]; then
               echo "  (tsx exited ${rc} -- see log)" >> "$log"
               echo "::error title=plugin-staleness: check crashed for ${name}::The staleness check itself failed to run for ${name} (exit ${rc}), not a plugin reporting stale -- see the run log." >&2

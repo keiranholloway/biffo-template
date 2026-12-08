@@ -193,14 +193,18 @@ jobs:
           : > "$out"
 
           if command -v jq >/dev/null 2>&1; then
-            js_json=$(timeout 30 pnpm audit --json 2>/dev/null)
+            # Both audit commands exit non-zero when they FIND something, and
+            # this step runs under `bash -e`: without `|| true` it aborts in
+            # exactly the case it has something to report. The run still goes
+            # red -- see "Fail the run on any real finding" below.
+            js_json=$(timeout 30 pnpm audit --json 2>/dev/null) || true
             if [ -n "$js_json" ]; then
               printf '%s' "$js_json" \
                 | jq -r '.advisories[]? | select(.severity=="high" or .severity=="critical") | "npm\t\(.github_advisory_id // (.id|tostring))\t\(.module_name)\t\(.severity)"' \
                 >> "$out" 2>/dev/null || true
             fi
 
-            py_json=$(timeout 30 uv run pip-audit -f json 2>/dev/null)
+            py_json=$(timeout 30 uv run pip-audit -f json 2>/dev/null) || true
             if [ -n "$py_json" ]; then
               printf '%s' "$py_json" \
                 | jq -r '.dependencies[]? | select(.vulns | length > 0) | . as $d | .vulns[] | "PyPI\t\(.id)\t\($d.name)\thigh"' \

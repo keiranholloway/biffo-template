@@ -318,6 +318,22 @@ _assert_output_contains "crash reports pip-audit's exit status" "pip-audit last 
 _assert_output_contains "crash names it as a signal, not a network fault" "killed by signal 11"
 _assert_output_contains "crash carries the first stderr line" "Fatal Python error: Segmentation fault"
 
+# 9. A vulnerability that is counted but cannot be itemised (no name, no
+#    version) is unclassifiable and must block, not read as pre-existing
+#    (#2591).
+_init_repo "26.1.2" "26.1.2" pip
+_stage_finding "" ""
+_run dev
+_assert_exit "unitemised vulnerability blocks" 1
+_assert_output_contains "unitemised vulnerability" "1 vulnerable package(s) counted but not itemised"
+
+# 10. A vulnerability count that cannot be read is inconclusive, not zero.
+_init_repo "26.1.2" "26.1.2" pip
+echo '{"dependencies": "unexpected"}' > "$STUB_DIR/pip-audit-output.json"
+_run dev
+_assert_exit "unreadable vulnerability count -- inconclusive" 2
+_assert_output_contains "unreadable count" "could not read the vulnerability count"
+
 # ============================================================================
 # uv WORKSPACE MEMBERS (#2120). The export and the classification must read
 # the SAME lockfile. `uv export` run inside a workspace member resolves the

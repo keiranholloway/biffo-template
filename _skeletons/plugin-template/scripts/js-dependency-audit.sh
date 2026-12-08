@@ -271,6 +271,15 @@ audit_dir() {
       mod="$(_cnt moderate)"
       low="$(_cnt low)"
       total="$(printf '%s' "$out" | jq '.metadata.totalDependencies // 0')"
+      # A count jq could not produce is empty, and shell arithmetic reads empty
+      # as 0 — which would report the tree clean (#2591).
+      case "${high:-x}${crit:-x}" in
+        *[!0-9]*)
+          echo "::error::${label}: could not read the critical/high counts from the audit output, so this is INCONCLUSIVE and BLOCKS (#2591); registry answered ${seen_at}."
+          echo "inconclusive" >"$resultfile"
+          return 0
+          ;;
+      esac
       if [ "$((high + crit))" -gt 0 ]; then
         # Classify each qualifying (high/critical) advisory against the base
         # branch's SAME lockfile before deciding to block (#2040). Written to
@@ -280,7 +289,10 @@ audit_dir() {
         # loop in a subshell, and a subshell's counter updates vanish the
         # instant it exits.
         findings_file="$(mktemp)"
-        printf '%s' "$out" | jq -r '.advisories[]? | select(.severity=="high" or .severity=="critical") | "\(.github_advisory_id // (.id|tostring))\t\(.severity)\t\(.module_name)"' >"$findings_file"
+        # An entry with no id at all is left out (and so blocks below as not
+        # itemised): as the string "null" it would match any other such entry
+        # on the base branch and read as pre-existing.
+        printf '%s' "$out" | jq -r '.advisories[]? | select(.severity=="high" or .severity=="critical") | ((.github_advisory_id // .id // empty) | tostring) as $id | "\($id)\t\(.severity)\t\(.module_name)"' >"$findings_file"
 
         base_ids_file=""
         base_available=0
@@ -314,6 +326,16 @@ audit_dir() {
 
         printf '%s' "$out" | jq '.advisories // .metadata.vulnerabilities' 2>/dev/null | head -c 4000
 
+        # Every counted finding must have been classified above. One that was
+        # not (counts with no `.advisories` object) is neither introduced nor
+        # pre-existing, and must not fall through to a pass (#2591).
+        unclassified_count=$((high + crit - introduced_count - preexisting_count))
+        if [ "$unclassified_count" -gt 0 ]; then
+          echo "::error::${label}: ${unclassified_count} critical/high advisory(ies) counted but not itemised in the audit output, so they cannot be classified — blocking (#2591); registry answered ${seen_at}."
+          echo "fail" >"$resultfile"
+          return 1
+        fi
+
         if [ "$introduced_count" -gt 0 ]; then
           if [ -z "${GITHUB_BASE_REF:-}" ]; then
             echo "::error::${label}: ${introduced_count} critical/high advisory(ies) across ${total} package(s); no base-branch comparison applies to this event, so every finding blocks; registry answered ${seen_at}."
@@ -324,13 +346,7 @@ audit_dir() {
           return 1
         fi
 
-        # Reached with no base ref only when the counts are non-zero but no
-        # advisory is itemised, so there is nothing to call pre-existing.
-        if [ -z "${GITHUB_BASE_REF:-}" ]; then
-          echo "${label}: no critical/high advisory itemised in the audit output, and no base-branch comparison applies to this event — not blocking; registry answered ${seen_at}."
-        else
-          echo "${label}: ${preexisting_count} critical/high advisory(ies) found, all pre-existing on ${BASE_REMOTE_REF:-the base branch} and unrelated to this diff — not blocking (#2040); registry answered ${seen_at}."
-        fi
+        echo "${label}: ${preexisting_count} critical/high advisory(ies) found, all pre-existing on ${BASE_REMOTE_REF} and unrelated to this diff — not blocking (#2040); registry answered ${seen_at}."
         echo "ok" >"$resultfile"
         return 0
       fi

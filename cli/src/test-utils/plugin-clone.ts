@@ -1,4 +1,4 @@
-import { execa } from 'execa'
+import { execa } from '../lib/exec.js'
 
 /** Env that stops an inherited `GIT_DIR` (set inside git hooks) redirecting a
  * fixture's git commands at the real repository. */

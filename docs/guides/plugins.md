@@ -94,7 +94,9 @@ Both `--local` commands record where the copy came from in
 `services/<name>/.biffo-plugin-provenance.json`. If the directory is the top
 level of a git clone with a remote (`origin`, or the only one), the recorded
 origin is that remote's URL, with any embedded credentials removed; otherwise it
-is the directory's path.
+is the directory's path. The commit and branch are recorded only when the
+directory is the top level of its own git working tree. A subdirectory of another
+repository records neither.
 
 ## What a plugin looks like
 

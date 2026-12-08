@@ -79,7 +79,8 @@
 # every worktree and every repo -- and deterministically, so repeat runs
 # against the SAME checkout still land on the same port/db/container and reuse
 # the fingerprinted schema (see step 2 below) instead of rebuilding it under a
-# fresh identity every time. `BIFFO_PG_PORT`, `BIFFO_PG_DB`, and
+# fresh identity every time (the port is only a first choice: an existing
+# container's own mapping wins, see `container_port`). `BIFFO_PG_PORT`, `BIFFO_PG_DB`, and
 # `BIFFO_PG_CONTAINER` remain explicit overrides; only the *default* changed.
 #
 # ## The case that key does NOT cover: two runs from ONE checkout
@@ -150,12 +151,45 @@ fi
 # `docker ps` output and a psql prompt.
 _checkout_key=$(printf '%s' "$REPO_ROOT" | sha256sum | cut -c1-12)
 _checkout_suffix=$(printf '%s' "$_checkout_key" | cut -c1-8)
-# IANA's dynamic/private port range (49152-65535, 16384 ports) mapped from the
-# next 4 hex chars of the same hash -- an ephemeral port picked deterministically
-# rather than asked of the OS, because a freshly-random port on every invocation
-# would break the reuse this key is for (a second run against the same checkout
-# has to land back on the same container to find its existing database).
-_checkout_port=$((49152 + (0x$(printf '%s' "$_checkout_key" | cut -c9-12) % 16384)))
+# The host port is derived from the same key, OUTSIDE the kernel's ephemeral
+# range: a port inside it can be held at any moment by an ordinary outgoing
+# connection, and `docker run -p` then fails to bind (#2602). An unreadable or
+# unparseable range file means Linux's default.
+_eph=$(cat /proc/sys/net/ipv4/ip_local_port_range 2>/dev/null) || _eph=""
+read -r _eph_lo _eph_hi <<EOF
+$_eph
+EOF
+case "$_eph_lo:$_eph_hi" in
+  :* | *: | *[!0-9:]*)
+    _eph_lo=32768
+    _eph_hi=60999
+    ;;
+esac
+# $1 = attempt number, 0 being the first choice. Deterministic, so a checkout
+# keeps asking for the same ports. Ports from 20000 up are preferred, to stay
+# clear of well-known services; the floor drops only if that leaves too few.
+_port_for_attempt() {
+  _floor=20000
+  _above=$((_eph_hi < 65535 ? 65535 - _eph_hi : 0))
+  _below=$((_eph_lo > _floor ? _eph_lo - _floor : 0))
+  if [ $((_below + _above)) -lt 1000 ]; then
+    _floor=1024
+    _below=$((_eph_lo > _floor ? _eph_lo - _floor : 0))
+  fi
+  _n=$((0x$(printf '%s:%s' "$_checkout_key" "$1" | sha256sum | cut -c1-6)))
+  if [ $((_below + _above)) -eq 0 ]; then
+    # The ephemeral range covers every port: there is nothing to avoid it with.
+    echo $((49152 + _n % 16384))
+    return 0
+  fi
+  _n=$((_n % (_below + _above)))
+  if [ "$_n" -lt "$_below" ]; then
+    echo $((_floor + _n))
+  else
+    echo $((_eph_hi + 1 + _n - _below))
+  fi
+}
+_checkout_port=$(_port_for_attempt 0)
 
 HOST="${BIFFO_PG_HOST:-localhost}"
 PORT="${BIFFO_PG_PORT:-$_checkout_port}"
@@ -501,36 +535,94 @@ if [ "$REAP_ONLY" -eq 1 ]; then
   exit 0
 fi
 
+# The host port Docker has actually published for this checkout's container, or
+# nothing (no docker, no container, or the container is not running). It, not
+# the derivation above, says where an existing container is: a bind failure may
+# have moved it to a fallback port.
+container_port() {
+  docker port "$CONTAINER" 5432 2>/dev/null | head -n 1 | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p'
+}
+use_container_port() {
+  [ -n "${BIFFO_PG_PORT:-}" ] && return 0
+  _published=$(container_port)
+  [ -n "$_published" ] && PORT="$_published"
+  return 0
+}
+command -v docker >/dev/null 2>&1 && use_container_port
+
 if ! psql_admin -c 'SELECT 1' >/dev/null 2>&1; then
   if ! command -v docker >/dev/null 2>&1; then
     say "no Postgres at $HOST:$PORT and docker is not installed."
     say "Start one and re-run, or set BIFFO_PG_HOST / BIFFO_PG_PORT."
     exit 1
   fi
-  # Create a fresh labelled container. The one `docker run` path, used both for
-  # a first start and for the self-heal recreate below.
+  # Whether Docker's error ($1) says the host port could not be bound.
+  is_bind_failure() {
+    case "$1" in
+      *"address already in use"* | *"port is already allocated"*) return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+  # Create a fresh labelled container. The one `docker run` path, used for a
+  # first start, for the self-heal recreate and after a failed bind below.
+  #
+  # `docker run -d` can fail AFTER creating the container (a port that cannot be
+  # bound does exactly that), so every failure removes what it left behind: a
+  # never-started container would be "started" by the next run.
+  PORT_TRIES=5
   create_container() {
-    say "creating container $CONTAINER ($IMAGE) on port $PORT"
-    # The label is what makes this container reapable by a property rather than
-    # by the name it happens to carry (#1383). The name prefix still works and
-    # is still scanned, but it only ever described containers this script named;
-    # anything started under another name was outside the reaper's denominator
-    # entirely. A label travels with the container whatever it is called.
-    # `biffo.checkout` is what makes the container's owner knowable after the
-    # fact. The reaper above uses it to remove a container the moment its
-    # checkout is deleted, rather than waiting out a 24-hour proxy.
-    docker run -d --name "$CONTAINER" --label biffo.ephemeral=1 \
-      --label "biffo.checkout=$REPO_ROOT" \
-      -e POSTGRES_PASSWORD="$PASS" -p "$PORT:5432" "$IMAGE" >/dev/null
+    _attempt=0
+    PORT="${BIFFO_PG_PORT:-$_checkout_port}"
+    while :; do
+      say "creating container $CONTAINER ($IMAGE) on port $PORT"
+      # The label is what makes this container reapable by a property rather than
+      # by the name it happens to carry (#1383). The name prefix still works and
+      # is still scanned, but it only ever described containers this script named;
+      # anything started under another name was outside the reaper's denominator
+      # entirely. A label travels with the container whatever it is called.
+      # `biffo.checkout` is what makes the container's owner knowable after the
+      # fact. The reaper above uses it to remove a container the moment its
+      # checkout is deleted, rather than waiting out a 24-hour proxy.
+      # `biffo.port` records the host port this container was created on.
+      if _run_err=$(docker run -d --name "$CONTAINER" --label biffo.ephemeral=1 \
+        --label "biffo.checkout=$REPO_ROOT" --label "biffo.port=$PORT" \
+        -e POSTGRES_PASSWORD="$PASS" -p "$PORT:5432" "$IMAGE" 2>&1 >/dev/null); then
+        [ -n "$_run_err" ] && printf '%s\n' "$_run_err" >&2
+        use_container_port
+        return 0
+      fi
+      say "docker run failed:"
+      printf '%s\n' "$_run_err" >&2
+      # A name conflict means this run created nothing: the container belongs to
+      # someone else (a concurrent run of this checkout), so leave it alone.
+      case "$_run_err" in
+        *"is already in use by container"*) exit 1 ;;
+      esac
+      docker rm -f -v "$CONTAINER" >/dev/null 2>&1 || true
+      is_bind_failure "$_run_err" || exit 1
+      if [ -n "${BIFFO_PG_PORT:-}" ]; then
+        say "port $PORT is already in use; BIFFO_PG_PORT names it, so no other port is tried"
+        exit 1
+      fi
+      _attempt=$((_attempt + 1))
+      if [ "$_attempt" -ge "$PORT_TRIES" ]; then
+        say "no port could be bound in $PORT_TRIES attempts; giving up"
+        exit 1
+      fi
+      PORT=$(_port_for_attempt "$_attempt")
+      say "that port is in use; trying another"
+    done
   }
   # Polled, not slept: a cold image pull and a warm restart differ by an order of
   # magnitude, and one fixed sleep is wrong for both. Returns 1 on timeout.
   wait_ready() {
     _waited=0
-    until psql_admin -c 'SELECT 1' >/dev/null 2>&1; do
+    until _psql_err=$(psql_admin -c 'SELECT 1' 2>&1 >/dev/null); do
       _waited=$((_waited + 1))
       if [ "$_waited" -gt "${BIFFO_PG_READY_SECS:-90}" ]; then
         say "Postgres did not become ready in ${BIFFO_PG_READY_SECS:-90}s"
+        say "last psql error (port $PORT):"
+        printf '%s\n' "${_psql_err:-(psql wrote nothing to stderr)}" >&2
         return 1
       fi
       sleep 1
@@ -541,7 +633,27 @@ if ! psql_admin -c 'SELECT 1' >/dev/null 2>&1; then
   if docker ps -a --format '{{.Names}}' | grep -qx "$CONTAINER"; then
     _existed=1
     say "starting existing container $CONTAINER"
-    docker start "$CONTAINER" >/dev/null
+    if _start_err=$(docker start "$CONTAINER" 2>&1 >/dev/null); then
+      # A stopped container publishes nothing until it is up.
+      use_container_port
+    else
+      say "docker start failed:"
+      printf '%s\n' "$_start_err" >&2
+      if is_bind_failure "$_start_err" && [ -z "${BIFFO_PG_PORT:-}" ]; then
+        say "its port is in use; removing $CONTAINER and creating it on another"
+        docker rm -f -v "$CONTAINER" >/dev/null 2>&1 || true
+        _existed=0
+        create_container
+      else
+        is_bind_failure "$_start_err" &&
+          say "could not bind the port of $CONTAINER; BIFFO_PG_PORT=$PORT is set, so no other port is tried"
+        # Never started means nothing in it to keep.
+        if [ "$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null)" = created ]; then
+          docker rm -f -v "$CONTAINER" >/dev/null 2>&1 || true
+        fi
+        exit 1
+      fi
+    fi
   else
     create_container
   fi

@@ -1,5 +1,6 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   checkCoreStaleness,
@@ -148,5 +149,50 @@ describe('core staleness issue filing', () => {
     expect(body).toContain('carried by this upgrade: 1')
     expect(body).toContain('--apply --no-push')
     expect(body).toContain('Do not hand-merge template files')
+  })
+
+  it('remedy pins the CLI to the --to target, even for a release newer than the filing', () => {
+    const body = coreStalenessBody(finding('0.371.0'), 'RUN')
+    const script = /```\n([\s\S]*?)\n```/.exec(body)![1]!
+    // No `@biffo/cli` without a version: that runs a stale global install.
+    expect(script).toContain('@biffo/cli')
+    expect(script).not.toMatch(/@biffo\/cli(?!@)/)
+
+    // Run the remedy for real against a template that has released since filing.
+    const root = instance()
+    const template = join(root, 'template')
+    const bin = join(root, 'bin')
+    mkdirSync(template)
+    mkdirSync(bin)
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        ['-C', template, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args],
+        { stdio: 'ignore' },
+      )
+    git('init')
+    git('commit', '--allow-empty', '--no-gpg-sign', '-m', 'x')
+    // 0.99.0 sorts above 0.385.0 as text, not as a version.
+    for (const v of ['0.99.0', '0.384.0', '0.385.0']) git('tag', '--no-sign', `core-v${v}`)
+    const argsFile = join(root, 'npx-args')
+    writeFileSync(join(bin, 'npx'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$NPX_ARGS"\n')
+    chmodSync(join(bin, 'npx'), 0o755)
+
+    const local = script.replace('https://github.com/keiranholloway/biffo-template', template)
+    expect(local).not.toBe(script)
+    execFileSync('sh', ['-e', '-c', local], {
+      cwd: root,
+      stdio: 'ignore',
+      env: {
+        ...process.env,
+        TMPDIR: root,
+        NPX_ARGS: argsFile,
+        PATH: `${bin}${delimiter}${process.env.PATH}`,
+      },
+    })
+
+    const argv = readFileSync(argsFile, 'utf8').trim().split('\n')
+    expect(argv).toContain('@biffo/cli@0.385.0')
+    expect(argv[argv.indexOf('--to') + 1]).toBe('0.385.0')
   })
 })

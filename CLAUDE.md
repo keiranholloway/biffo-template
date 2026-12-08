@@ -74,7 +74,7 @@ pnpm run format
 pnpm --filter @biffo/portal dev
 
 # CLI — released usage (published to npm as `biffo`; version == the core version)
-npx @biffo/cli --help
+npx @biffo/cli@latest --help
 
 # CLI — local development (contributors working ON the CLI, from this checkout)
 pnpm --filter @biffo/cli build
@@ -89,7 +89,7 @@ terraform plan
 ## CLI distribution
 
 The CLI ships to npm as **`@biffo/cli`** under the `biffo` org (`cli/`). The
-binary it installs is still `biffo`, so `npx @biffo/cli init` gives you `biffo`.
+binary it installs is still `biffo`, so `npx @biffo/cli@latest init` gives you `biffo`.
 
 It is scoped deliberately: npm rejects the unscoped name `biffo` as _"too similar
 to existing package diff"_ under its typosquatting protection. A registry 404
@@ -99,7 +99,8 @@ future packages somewhere to live.
 
 Two paths, and it matters which one you are on:
 
-- **Released** — `npx @biffo/cli <cmd>`. An immutable, resolved version; nothing is
+- **Released** — `npx @biffo/cli@<version> <cmd>` (or `@latest`). Always name a
+  version: bare `npx @biffo/cli` runs a global install, however old. Nothing is
   built locally on the path that creates real GitHub repos and AWS resources.
 - **Local development** — `pnpm --filter @biffo/cli build && ./cli/dist/index.js`.
   Still supported and still guarded: `cli/src/lib/build-freshness.ts` refuses to

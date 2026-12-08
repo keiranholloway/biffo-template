@@ -16,6 +16,7 @@ members = [
 constraints = [
     { name = "anyio", specifier = ">=4.14.2" },
     { name = "dnspython", specifier = ">=2.9.2" },
+    { name = "filelock", specifier = ">=4.3.0" },
     { name = "pyjwt", specifier = ">=2.14.0" },
     { name = "urllib3", specifier = ">=2.8.0" },
 ]

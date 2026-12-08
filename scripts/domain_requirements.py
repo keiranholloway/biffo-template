@@ -42,6 +42,11 @@ resolution they cannot participate in. That is the whole supply-chain argument:
   template shipped; ``--frozen`` (#410) keeps its meaning; and what a domain
   installs is as reviewable, and as reproducible, as what core installs. Generate
   it with ``uv pip compile``.
+* That includes the **transitive closure**. A distribution the domain layer needs
+  that is neither in ``uv.lock`` nor pinned in a domain file would be resolved
+  afresh on every CI run and deploy, so ``sync-domain-deps.sh`` resolves the
+  closure and fails on it before installing anything (``--check-closure``).
+  Reading the files alone cannot see this, so ``--check`` does not.
 
 ## Where this runs
 
@@ -59,6 +64,9 @@ Usage::
 
     python scripts/domain_requirements.py --check   # validate; exit 1 on any error
     python scripts/domain_requirements.py --list    # print each file, one per line
+    python scripts/domain_requirements.py --check-closure RESOLVED
+        # RESOLVED is `uv pip compile` output for those files; exit 1 if it needs
+        # anything neither uv.lock nor a domain file pins
 """
 
 from __future__ import annotations
@@ -205,11 +213,68 @@ def check(
     return errors
 
 
+def _version_key(version: str) -> str:
+    """Enough of PEP 440 equality to match a pin against uv's output: `==2.0`
+    resolves to, and is printed as, `2.0.0`."""
+    match = re.match(r"^v?(\d+(?:\.\d+)*)(.*)$", version.lower())
+    if match is None:
+        return version.lower()
+    return re.sub(r"(\.0+)+$", "", match.group(1)) + match.group(2)
+
+
+def check_closure(
+    resolved: Path,
+    domains_dir: Path | None = None,
+    lock_path: Path | None = None,
+) -> list[str]:
+    """Every distribution in `resolved` (the `uv pip compile` output for the
+    domain files, constrained by the core export) that nothing pins.
+
+    A name in `uv.lock` is held by the constraint file. Anything else must be
+    pinned in a domain file at the version that resolved. Comparing the version,
+    not only the name, covers a pin whose environment marker excludes this
+    platform: it does not hold the version here, so drift from it fails.
+    """
+    locked = locked_distributions(lock_path)
+    pinned: set[tuple[str, str]] = set()
+    for path in requirement_files(domains_dir):
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            parsed = _parse_line(_strip_comment(raw_line))
+            if not isinstance(parsed, str):
+                pinned.add((normalize(parsed[0]), _version_key(parsed[1])))
+
+    errors: list[str] = []
+    for raw_line in resolved.read_text(encoding="utf-8").splitlines():
+        line = _strip_comment(raw_line)
+        if not line:
+            continue
+        parsed = _parse_line(line)
+        if isinstance(parsed, str):
+            errors.append(f"resolved dependency: {parsed}")
+            continue
+        name, version = parsed
+        key = normalize(name)
+        if key not in locked and (key, _version_key(version)) not in pinned:
+            errors.append(
+                f"{name}=={version} is needed by the domain layer but is neither in "
+                "uv.lock nor pinned in a domain requirements.txt, so its version could "
+                f"change without any commit. Add `{name}=={version}` to the "
+                f"{REQUIREMENTS_NAME} of the domain that needs it."
+            )
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", action="store_true", help="validate; exit 1 on any error")
     group.add_argument("--list", action="store_true", help="print each requirements file")
+    group.add_argument(
+        "--check-closure",
+        type=Path,
+        metavar="RESOLVED",
+        help="exit 1 if the resolved closure holds anything unpinned",
+    )
     args = parser.parse_args(argv)
 
     if args.list:
@@ -217,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
             print(path)
         return 0
 
-    errors = check()
+    errors = check() if args.check else check_closure(args.check_closure)
     if errors:
         print(
             "Product-domain dependency declarations are invalid (ADR-0022, #891):",

@@ -20,6 +20,9 @@
 #      is the supply-chain property the whole design exists for, and it is
 #      enforced by the resolver rather than by a convention anyone can forget.
 #
+# Before installing, the layer's whole closure is resolved and must be pinned:
+# anything in neither `uv.lock` nor a domain file fails here.
+#
 # Called from two places, deliberately from one script so they cannot drift:
 #
 #   sh scripts/sync-domain-deps.sh                      # ci.yml, and locally
@@ -59,8 +62,9 @@ if [ -z "$requirement_files" ]; then
 fi
 
 constraints=$(mktemp)
-# shellcheck disable=SC2064 # expand $constraints now, not at trap time
-trap "rm -f '$constraints'" EXIT INT TERM
+resolved=$(mktemp)
+# shellcheck disable=SC2064 # expand the paths now, not at trap time
+trap "rm -f '$constraints' '$resolved'" EXIT INT TERM
 
 # The WHOLE workspace lock, every package and every group, is the constraint set
 # — the same authority `domain_requirements.py` checks direct declarations
@@ -70,6 +74,15 @@ trap "rm -f '$constraints'" EXIT INT TERM
 # authority, not an install manifest, and uv rejects hashes there.
 uv export --project "$repo_root" --all-packages --all-groups --frozen \
   --no-emit-workspace --no-hashes --quiet --output-file "$constraints"
+
+# The closure must be pinned too: whatever the resolver would pick that neither
+# the lock nor a domain file names would float from run to run. Resolved for the
+# same default interpreter and platform the install below uses; the caller's
+# arguments are install options (`--target`) and are not passed to this.
+# shellcheck disable=SC2086
+uv pip compile $requirement_files --constraint "$constraints" \
+  --quiet --no-header --output-file "$resolved"
+run_python "$script_dir/domain_requirements.py" --check-closure "$resolved"
 
 # Append each `-r <file>` to the caller's own arguments, which are already the
 # positional parameters — so `--target package/` survives and lands ahead of

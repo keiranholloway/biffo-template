@@ -64,6 +64,7 @@ Declare it in `domains/<name>/requirements.txt` instead:
 # domains/<name>/requirements.txt — this file IS your domain's lockfile.
 geoalchemy2==0.15.2
 shapely==2.0.6
+numpy==2.2.1  # needed by shapely, and not in uv.lock
 ```
 
 Generate it rather than hand-editing, so the transitive closure is pinned too:
@@ -97,9 +98,14 @@ So:
   Lambda's path, so a domain that needs a newer core dependency has to move
   core's pin upstream, deliberately, rather than have one silently win here.
 - **Two domains sharing a dependency must agree on its version.**
+- **Pin the transitive closure.** Every package your dependencies need that is
+  not in `uv.lock` must be pinned in a domain file. Leave out the ones that are in
+  `uv.lock` (`uv pip compile` lists them too).
 
-`scripts/domain_requirements.py --check` tells you about all of this by file and
-line, and runs in CI whether you remember to or not.
+`scripts/domain_requirements.py --check` tells you about the first three by file
+and line. `sh scripts/sync-domain-deps.sh` also checks the closure, and fails with
+the exact `name==version` lines to add. Both run in CI whether you remember to or
+not.
 
 ## Registering with a core seam (including your identity provider)
 

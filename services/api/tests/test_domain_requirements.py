@@ -17,7 +17,11 @@ repo that has no product domains at all.
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from types import ModuleType
 
@@ -228,6 +232,103 @@ class TestRejectedDeclarations:
         assert len(dr.check(root, lock)) == 3
 
 
+def _resolved(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "resolved.txt"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+class TestTransitiveClosure:
+    """A distribution nothing pins would float from run to run."""
+
+    def test_an_unpinned_transitive_is_an_error(self, tmp_path: Path, lock: Path) -> None:
+        root = _domains(tmp_path, geo="geoalchemy2==0.15.2\nshapely==2.0.6\n")
+        resolved = _resolved(
+            tmp_path,
+            "geoalchemy2==0.15.2\n    # via -r geo/requirements.txt\n"
+            "numpy==2.2.1\n    # via shapely\n"
+            "shapely==2.0.6\nsqlalchemy==2.0.36\n",
+        )
+        errors = dr.check_closure(resolved, root, lock)
+        assert len(errors) == 1
+        assert "Add `numpy==2.2.1`" in errors[0]
+
+    def test_a_pin_in_any_domain_file_satisfies_it(self, tmp_path: Path, lock: Path) -> None:
+        root = _domains(tmp_path, geo="Shapely==2.0\n", survey="numpy==2.2.1\n")
+        resolved = _resolved(tmp_path, "numpy==2.2.1\nshapely==2.0.0\n")
+        assert dr.check_closure(resolved, root, lock) == []
+
+    def test_a_pin_excluded_by_its_marker_does_not_hold_another_version(
+        self, tmp_path: Path, lock: Path
+    ) -> None:
+        root = _domains(tmp_path, geo='numpy==1.0 ; sys_platform == "win32"\n')
+        resolved = _resolved(tmp_path, "numpy==2.2.1\n")
+        assert len(dr.check_closure(resolved, root, lock)) == 1
+
+    def test_an_unpinnable_resolved_line_is_not_skipped(self, tmp_path: Path, lock: Path) -> None:
+        root = _domains(tmp_path, geo="shapely==2.0.6\n")
+        resolved = _resolved(tmp_path, "numpy @ https://example.invalid/numpy.whl\n")
+        assert len(dr.check_closure(resolved, root, lock)) == 1
+
+
+def _wheel(directory: Path, name: str, requires: str | None = None) -> None:
+    info = f"{name}-1.0.dist-info"
+    metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
+    if requires:
+        metadata += f"Requires-Dist: {requires}\n"
+    with zipfile.ZipFile(directory / f"{name}-1.0-py3-none-any.whl", "w") as wheel:
+        wheel.writestr(f"{info}/METADATA", metadata)
+        wheel.writestr(
+            f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        )
+        wheel.writestr(f"{info}/RECORD", "")
+
+
+class TestSyncScript:
+    """The real `sync-domain-deps.sh`, against local wheels and no index."""
+
+    @pytest.mark.parametrize("pin_transitive", [False, True])
+    def test_it_installs_only_a_fully_pinned_closure(
+        self, tmp_path: Path, pin_transitive: bool
+    ) -> None:
+        repo = tmp_path / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        for script in ("sync-domain-deps.sh", "domain_requirements.py"):
+            shutil.copy(REPO_ROOT / "scripts" / script, repo / "scripts" / script)
+        (repo / "pyproject.toml").write_text(
+            '[project]\nname = "fake"\nversion = "0"\nrequires-python = ">=3.13"\n',
+            encoding="utf-8",
+        )
+        domain = repo / "services" / "api" / "src" / "api" / "domains" / "geo"
+        domain.mkdir(parents=True)
+        pins = "fakeshapely==1.0\n" + ("fakenumpy==1.0\n" if pin_transitive else "")
+        (domain / "requirements.txt").write_text(pins, encoding="utf-8")
+        wheels = tmp_path / "wheels"
+        wheels.mkdir()
+        _wheel(wheels, "fakeshapely", requires="fakenumpy")
+        _wheel(wheels, "fakenumpy")
+        env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+        env |= {"UV_NO_INDEX": "1", "UV_FIND_LINKS": str(wheels)}
+        subprocess.run(["uv", "lock"], cwd=repo, env=env, check=True)  # noqa: S603, S607
+        target = tmp_path / "package"
+
+        result = subprocess.run(  # noqa: S603
+            ["sh", "scripts/sync-domain-deps.sh", "--target", str(target)],  # noqa: S607
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+        if pin_transitive:
+            assert result.returncode == 0, result.stderr
+            assert (target / "fakenumpy-1.0.dist-info").is_dir()
+        else:
+            assert result.returncode == 1, result.stderr
+            assert "Add `fakenumpy==1.0`" in result.stderr
+            assert not target.exists()
+
+
 class TestCommandLine:
     def test_check_succeeds_on_the_real_tree(self) -> None:
         assert dr.main(["--check"]) == 0
@@ -244,6 +345,13 @@ class TestCommandLine:
         monkeypatch.setattr(dr, "check", lambda: ["geo/requirements.txt:1: nope"])
         assert dr.main(["--check"]) == 1
         assert "geo/requirements.txt:1: nope" in capsys.readouterr().err
+
+    def test_check_closure_fails_and_explains(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        resolved = _resolved(tmp_path, "not-a-core-package==1.0\n")
+        assert dr.main(["--check-closure", str(resolved)]) == 1
+        assert "not-a-core-package==1.0" in capsys.readouterr().err
 
     def test_a_mode_is_required(self) -> None:
         with pytest.raises(SystemExit):

@@ -120,6 +120,13 @@ describe('the script itself keeps its two load-bearing properties', () => {
     expect(script).toContain('--constraint "$constraints"')
   })
 
+  it('requires the resolved closure to be pinned before installing anything', () => {
+    const closure = script.search(/^[ \t]*run_python .*--check-closure "\$resolved"$/m)
+    const install = script.search(/^[ \t]*uv pip install /m)
+    expect(closure).toBeGreaterThanOrEqual(0)
+    expect(closure).toBeLessThan(install)
+  })
+
   it('validates the declarations before installing anything', () => {
     // Line-anchored: the script's header comment names `uv pip install` in
     // prose, and matching that instead would compare against a fixed point that

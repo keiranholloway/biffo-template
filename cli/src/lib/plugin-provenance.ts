@@ -38,7 +38,8 @@ import { execa } from './exec.js'
 export const PLUGIN_PROVENANCE_FILENAME = '.biffo-plugin-provenance.json'
 
 export interface PluginProvenance {
-  /** Where the copy came from: a repo URL, or a local filesystem path. */
+  /** Where the copy came from: a repo URL (the registry's, or a `--local`
+   * clone's remote), or a local filesystem path. */
   origin: string
   /** The branch resolved at write time, or null when unknown (a non-git
    * local source, a detached HEAD, or the registry path — see module docs). */
@@ -167,15 +168,20 @@ export function inTreePluginProvenance(relTargetDir: string): PluginProvenance {
  * disk at call time. Honest by construction: a source that is not itself a
  * git working tree has no SHA/ref to record, and this returns `null` for
  * both rather than fabricating one.
+ *
+ * `path` is only the recorded origin of last resort. When the source is a
+ * clone with a fetchable remote, that URL is recorded instead: the directory
+ * is often a throwaway clone, and the record outlives it.
  */
 export async function resolveLocalProvenance(
   sourceDir: string,
-  origin: string,
+  path: string,
 ): Promise<PluginProvenance> {
   const recordedAt = new Date().toISOString()
   if (!(await isGitWorkingTree(sourceDir))) {
-    return { origin, ref: null, sha: null, recordedAt, inTree: false }
+    return { origin: path, ref: null, sha: null, recordedAt, inTree: false }
   }
+  const origin = (await cloneRemoteUrl(sourceDir)) ?? path
   const sha = await tryGit(sourceDir, ['rev-parse', 'HEAD'])
   const rawRef = await tryGit(sourceDir, ['rev-parse', '--abbrev-ref', 'HEAD'])
   // A detached HEAD reports its own literal name ("HEAD") back from
@@ -206,18 +212,63 @@ export function resolveRegistryProvenance(repoUrl: string, sha: string | null): 
   return { origin: repoUrl, ref: null, sha, recordedAt: new Date().toISOString(), inTree: false }
 }
 
-async function isGitWorkingTree(dir: string): Promise<boolean> {
-  try {
-    await execa('git', ['rev-parse', '--is-inside-work-tree'], { cwd: dir })
-    return true
-  } catch {
-    return false
+/** True for an origin another machine could fetch from, as opposed to a
+ * filesystem path (`file://` included). */
+export function isFetchableUrl(origin: string): boolean {
+  return /^(https?|git|ssh):\/\//.test(origin) || /^[^/\\]+@[^:]+:/.test(origin)
+}
+
+/**
+ * The remote URL to record for the clone at `dir`, or null when there is none
+ * worth recording. `dir` must be the top of its own working tree: a directory
+ * that merely sits inside some other repository must not claim that
+ * repository's remote. Uses `origin`, else the only remote there is.
+ */
+async function cloneRemoteUrl(dir: string): Promise<string | null> {
+  // --show-prefix is empty at the top level, which tryGit reports as null; so
+  // is a failure, but the caller has already established this is a work tree.
+  if ((await tryGit(dir, ['rev-parse', '--show-prefix'])) !== null) return null
+  const remotes = (await tryGit(dir, ['remote']))?.split('\n') ?? []
+  const remote = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : null
+  if (!remote) return null
+  const url = await tryGit(dir, ['remote', 'get-url', remote])
+  return url ? committableRemoteUrl(url) : null
+}
+
+/**
+ * `url` made safe to commit, or null when it is not a fetchable URL or cannot
+ * be shown to be free of credentials. An ssh username (`git@`) is part of the
+ * address and is kept; an http(s) one is often the token itself and is not.
+ */
+function committableRemoteUrl(url: string): string | null {
+  if (!isFetchableUrl(url)) return null
+  if (!/^[a-z]+:\/\//.test(url)) {
+    // scp form, `user@host:path`. A colon before the `@` is not a username.
+    return url.slice(0, url.indexOf('@')).includes(':') ? null : url
   }
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'ssh:') parsed.username = ''
+    parsed.password = ''
+    parsed.search = ''
+    parsed.hash = ''
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
+/** An inherited `GIT_DIR`/`GIT_WORK_TREE` (set inside git hooks) would answer
+ * for that repository instead of the one at `cwd`. */
+const OWN_REPO_ENV = { GIT_DIR: undefined, GIT_WORK_TREE: undefined }
+
+async function isGitWorkingTree(dir: string): Promise<boolean> {
+  return (await tryGit(dir, ['rev-parse', '--is-inside-work-tree'])) !== null
 }
 
 async function tryGit(cwd: string, args: string[]): Promise<string | null> {
   try {
-    const { stdout } = await execa('git', args, { cwd })
+    const { stdout } = await execa('git', args, { cwd, env: OWN_REPO_ENV })
     return stdout.trim() || null
   } catch {
     return null

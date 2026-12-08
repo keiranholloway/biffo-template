@@ -10,6 +10,7 @@ import { readCoreManifest, resolveTemplateRoot } from '../lib/core-manifest.js'
 import {
   CORE_VERSION_FILE,
   type CoreVersionCleanup,
+  compareCoreVersions,
   latestCoreVersionFromTags,
   planCoreVersionCleanup,
   readCoreVersionFile,
@@ -626,9 +627,18 @@ async function runCoreUpgradeResolved(
   const coreVersionCleanup = planCoreVersionCleanup(options.cwd)
 
   const seedsPending = pendingSeeds(options.cwd, theirsDir, manifest.seeded)
-  if (plan.changes.length === 0 && migrations.entries.length === 0 && seedsPending.length === 0) {
+  const noFileWork =
+    plan.changes.length === 0 && migrations.entries.length === 0 && seedsPending.length === 0
+  // A newer target is an upgrade even with no file to carry (#2612, a CLI-only
+  // release): `scripts/biffo.sh` runs the pinned CLI, and staleness compares
+  // the pin's version number.
+  const pinBehind = instanceVersion !== null && compareCoreVersions(toVersion, instanceVersion) > 0
+  if (noFileWork && !pinBehind) {
     log.success('Nothing to upgrade — the instance already matches the target for all core files.')
     return
+  }
+  if (noFileWork) {
+    log.info(`No core files change; this upgrade only advances the pin to ${toVersion}.`)
   }
 
   // Before the plan, not after: the plan is long, and a warning below it is a

@@ -546,6 +546,74 @@ describe('runCoreUpgrade --apply', () => {
  * happened — so these tests drive the whole command and assert on whether the
  * lockfile commands ran at all.
  */
+describe('runCoreUpgrade — a CLI-only release still advances the pin (#2612)', () => {
+  let base: string
+  let theirs: string
+  let instance: string
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    base = makeTmpDir('base')
+    theirs = makeTmpDir('theirs')
+    instance = makeTmpDir('inst')
+    // The two releases differ only outside the template-owned paths.
+    for (const [dir, version] of [
+      [base, '0.1.0'],
+      [theirs, '0.2.0'],
+    ] as const) {
+      w(dir, 'core.version', `${version}\n`)
+      w(dir, 'core-manifest.json', JSON.stringify(MANIFEST))
+      w(dir, 'services/api/main.py', 'v1')
+      w(dir, 'cli/index.ts', version)
+    }
+    w(instance, 'biffo.core.json', JSON.stringify({ version: '0.1.0' }))
+    w(instance, 'services/api/main.py', 'v1')
+  })
+  afterEach(() => {
+    for (const d of [base, theirs, instance]) rmSync(d, { recursive: true, force: true })
+  })
+
+  const pin = (): unknown => JSON.parse(readFileSync(join(instance, 'biffo.core.json'), 'utf8'))
+  const options = () => ({ cwd: instance, templateRepo: theirs, baseDir: base, theirsDir: theirs })
+
+  it('--apply bumps biffo.core.json and makes the mechanical commit', async () => {
+    const { deps, git } = fakeDeps()
+
+    await runCoreUpgrade({ ...options(), apply: true, noPush: true }, deps)
+
+    expect(pin()).toEqual({ version: '0.2.0' })
+    expect(git.createBranch).toHaveBeenCalledWith(instance, 'biffo/core-upgrade-0.1.0-to-0.2.0')
+    expect(git.commit).toHaveBeenCalledWith(
+      instance,
+      'chore(core): upgrade template core 0.1.0 -> 0.2.0',
+      ['.'],
+    )
+  })
+
+  it('a dry run writes nothing and does not claim there is nothing to upgrade', async () => {
+    const { deps, git } = fakeDeps()
+
+    await runCoreUpgrade(options(), deps)
+
+    expect(pin()).toEqual({ version: '0.1.0' })
+    expect(git.createBranch).not.toHaveBeenCalled()
+    expect(log.success).not.toHaveBeenCalledWith(expect.stringContaining('Nothing to upgrade'))
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining('advances the pin to 0.2.0'))
+  })
+
+  it('does nothing when the pin is already at the target', async () => {
+    w(instance, 'biffo.core.json', JSON.stringify({ version: '0.2.0' }))
+    const { deps, git } = fakeDeps()
+
+    await runCoreUpgrade({ ...options(), apply: true, noPush: true }, deps)
+
+    expect(git.createBranch).not.toHaveBeenCalled()
+    expect(git.commit).not.toHaveBeenCalled()
+    expect(log.success).toHaveBeenCalledWith(expect.stringContaining('Nothing to upgrade'))
+  })
+})
+
 describe('runCoreUpgrade — lockfile refresh is driven by what landed (#393)', () => {
   // Root manifests and _skeletons/ are template-owned, as in the real
   // core-manifest.json; services/ stays user-owned so it does not sweep in.

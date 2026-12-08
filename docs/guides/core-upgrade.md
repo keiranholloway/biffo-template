@@ -14,6 +14,8 @@ For the design rationale (why a PR-based sync rather than a package or a submodu
 
 `status` and `diff` never write anything. `upgrade` without `--apply` is a dry run (it prints the plan); only `--apply` creates a branch and a PR — and even then it never pushes to a protected branch or touches infrastructure.
 
+A release that changes no file your instance carries (a CLI-only release, say) is still an upgrade: `--apply` advances the version in `biffo.core.json`, because `scripts/biffo.sh` runs the CLI at that version.
+
 ## Core versioning
 
 Two things track versions, and they mean different things:

@@ -333,6 +333,25 @@ describe('newly templateOwned path — never synced via the upgrade mechanism (#
     expect(p.conflicts.map((x) => x.path)).toContain('infra/global/main.tf')
   })
 
+  it('delivers the target content for a file already behind when its folder became templateOwned', async () => {
+    writeBaseManifest(['services/api/'])
+    w(base, 'docs/guides/plugins.md', 'guide v1')
+    w(ours, 'docs/guides/plugins.md', 'guide v1') // never edited, just never synced
+    w(theirs, 'docs/guides/plugins.md', 'guide v2')
+
+    const p = await planCoreUpgrade({
+      baseDir: base,
+      oursDir: ours,
+      theirsDir: theirs,
+      manifest: { version: 1, templateOwned: ['docs/guides/'], userOwned: [] },
+      mergeFile: fakeMerge,
+    })
+    applyUpgradePlan(ours, p)
+
+    expect(statusOf(p.entries, 'docs/guides/plugins.md')).toBe('add-conflict')
+    expect(readFileSync(join(ours, 'docs/guides/plugins.md'), 'utf8')).toBe('guide v2')
+  })
+
   it('resolves to unchanged (no false conflict) when the never-synced instance copy already matches theirs', async () => {
     writeBaseManifest(['services/api/'])
     w(base, 'infra/global/main.tf', 'upstream v1')

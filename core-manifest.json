@@ -20,6 +20,7 @@
     "commitlint.config.js",
     "conftest.py",
     "core-manifest.json",
+    "docs/guides/",
     "docs/practices/permanently-skipped-pg-tests-baseline.json",
     "docs/practices/standards/local-gates.md",
     "eslint.config.mjs",

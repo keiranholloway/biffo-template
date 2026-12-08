@@ -33,10 +33,12 @@ An upgrade bumps `biffo.core.json` in the same PR. Instances scaffolded before v
 
 Ownership is declared in the template's `core-manifest.json`. Only **template-owned** paths are ever changed:
 
-- **Template-owned:** `services/api/`, `services/_template/`, `modules/`, `packages/`, `cli/`, `.github/`, `scripts/`, and root tooling configs.
+- **Template-owned:** `services/api/`, `services/_template/`, `modules/`, `packages/`, `cli/`, `.github/`, `scripts/`, `docs/guides/` (these guides), and root tooling configs.
 - **Left alone (user-owned):** your plugins under `services/<name>/` (first-party plugins under `services/_plugins/` _are_ carried — see ADR-0003), `infra/environments/`, `apps/`, `db/`, `docs/ADR/` (your own decision record), `services/api/migrations/versions/` (your Alembic chain), and your config files.
 
 On any ambiguity, user-owned wins — the upgrade is fail-closed and never touches a path it isn't sure the template owns.
+
+**The first upgrade after `docs/guides/` became template-owned:** a guide of yours that differs from the target version is reported as an `add-conflict`, even if you never edited it. `--apply` then needs `--allow-conflicts`, and the PR carries the target version of that file (no conflict markers). Check the diff for any local text you want to keep, and move it outside `docs/guides/`.
 
 ### The boundary is guarded at commit time, not just at upgrade time
 

@@ -553,6 +553,9 @@ export async function planCoreUpgrade(options: PlanCoreUpgradeOptions): Promise<
   // upstream" branch instead of the steady-state one — which, when the
   // instance's copy actually diverges from theirs, surfaces as `add-conflict`
   // (a real line item requiring human resolution) rather than disappearing.
+  // A copy still identical to the base tree's file has not diverged, so that
+  // branch consults `baseTree` (every file at base, whoever owned it) and
+  // fast-forwards it instead.
   //
   // `baseManifest` is null when the base checkout predates core-manifest.json
   // entirely (pre-ADR-0006 Phase 3) — nothing to intersect against, so every
@@ -562,10 +565,9 @@ export async function planCoreUpgrade(options: PlanCoreUpgradeOptions): Promise<
   const baseManifest: CoreManifest | null = existsSync(baseManifestPath)
     ? readCoreManifest(options.baseDir)
     : null
+  const baseTree = new Set(listTemplateOwnedFiles(options.baseDir, options.manifest, trackedOnly))
   const base = new Set(
-    listTemplateOwnedFiles(options.baseDir, options.manifest, trackedOnly).filter(
-      (path) => baseManifest === null || isTemplateOwned(path, baseManifest),
-    ),
+    [...baseTree].filter((path) => baseManifest === null || isTemplateOwned(path, baseManifest)),
   )
   const ours = new Set(listTemplateOwnedFiles(options.oursDir, options.manifest))
   const theirs = new Set(listTemplateOwnedFiles(options.theirsDir, options.manifest, trackedOnly))
@@ -601,8 +603,13 @@ export async function planCoreUpgrade(options: PlanCoreUpgradeOptions): Promise<
 
   for (const path of paths) {
     entries.push(
-      await classify(path, base, ours, theirs, options, mergeFile, isDeclaredDivergent, (p) =>
-        divergenceSkips.push(p),
+      await classify(
+        path,
+        { base, baseTree, ours, theirs },
+        options,
+        mergeFile,
+        isDeclaredDivergent,
+        (p) => divergenceSkips.push(p),
       ),
     )
   }
@@ -629,17 +636,22 @@ export async function planCoreUpgrade(options: PlanCoreUpgradeOptions): Promise<
 
 async function classify(
   path: string,
-  base: Set<string>,
-  ours: Set<string>,
-  theirs: Set<string>,
+  trees: {
+    /** Files at base that the base version's own manifest owned (#1715). */
+    base: Set<string>
+    /** Every file at base under a currently-owned path, owned then or not. */
+    baseTree: Set<string>
+    ours: Set<string>
+    theirs: Set<string>
+  },
   opts: PlanCoreUpgradeOptions,
   mergeFile: MergeFileFn,
   isDeclaredDivergent: (path: string) => boolean,
   noteDivergenceSkip: (path: string) => void,
 ): Promise<MergeEntry> {
-  const inBase = base.has(path)
-  const inOurs = ours.has(path)
-  const inTheirs = theirs.has(path)
+  const inBase = trees.base.has(path)
+  const inOurs = trees.ours.has(path)
+  const inTheirs = trees.theirs.has(path)
 
   // Present only in the instance — added locally under a template-owned path
   // (e.g. an instance-specific ADR or a file the template never shipped). There
@@ -664,12 +676,17 @@ async function classify(
     return { path, status: 'keep-ours', conflicted: false, orphaned: true }
   }
 
-  // Added upstream (not in base).
+  // Added upstream (not in base), including a path that only now became
+  // template-owned.
   if (!inBase && inTheirs) {
     const theirsFile = readFile(opts.theirsDir, path)
     if (!inOurs) return { path, status: 'added', conflicted: false, ...payload(theirsFile) }
     const oursFile = readFile(opts.oursDir, path)
     if (sameRead(oursFile, theirsFile)) return { path, status: 'unchanged', conflicted: false }
+    // A newly owned path the instance never edited: no local change to protect.
+    if (trees.baseTree.has(path) && sameRead(oursFile, readFile(opts.baseDir, path))) {
+      return { path, status: 'take-theirs', conflicted: false, ...payload(theirsFile) }
+    }
     // Both added the same path with different content.
     return { path, status: 'add-conflict', conflicted: true, ...payload(theirsFile) }
   }

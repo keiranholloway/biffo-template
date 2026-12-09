@@ -333,7 +333,7 @@ describe('newly templateOwned path — never synced via the upgrade mechanism (#
     expect(p.conflicts.map((x) => x.path)).toContain('infra/global/main.tf')
   })
 
-  it('delivers the target content for a file already behind when its folder became templateOwned', async () => {
+  it('take-theirs for an unedited file already behind when its folder became templateOwned', async () => {
     writeBaseManifest(['services/api/'])
     w(base, 'docs/guides/plugins.md', 'guide v1')
     w(ours, 'docs/guides/plugins.md', 'guide v1') // never edited, just never synced
@@ -348,8 +348,45 @@ describe('newly templateOwned path — never synced via the upgrade mechanism (#
     })
     applyUpgradePlan(ours, p)
 
-    expect(statusOf(p.entries, 'docs/guides/plugins.md')).toBe('add-conflict')
+    expect(statusOf(p.entries, 'docs/guides/plugins.md')).toBe('take-theirs')
+    expect(p.conflicts).toHaveLength(0)
     expect(readFileSync(join(ours, 'docs/guides/plugins.md'), 'utf8')).toBe('guide v2')
+  })
+
+  it('stays add-conflict for a newly owned file with no copy in the base tree', async () => {
+    writeBaseManifest(['services/api/'])
+    // absent from base entirely: both sides added it independently
+    w(ours, 'docs/guides/plugins.md', 'instance guide')
+    w(theirs, 'docs/guides/plugins.md', 'template guide')
+
+    const p = await planCoreUpgrade({
+      baseDir: base,
+      oursDir: ours,
+      theirsDir: theirs,
+      manifest: { version: 1, templateOwned: ['docs/guides/'], userOwned: [] },
+      mergeFile: fakeMerge,
+    })
+
+    expect(statusOf(p.entries, 'docs/guides/plugins.md')).toBe('add-conflict')
+    expect(p.conflicts.map((x) => x.path)).toEqual(['docs/guides/plugins.md'])
+  })
+
+  it('stays add-conflict for an edited copy when the template also changed the newly owned file', async () => {
+    writeBaseManifest(['services/api/'])
+    w(base, 'docs/guides/plugins.md', 'guide v1')
+    w(ours, 'docs/guides/plugins.md', 'guide v1 with local notes')
+    w(theirs, 'docs/guides/plugins.md', 'guide v2')
+
+    const p = await planCoreUpgrade({
+      baseDir: base,
+      oursDir: ours,
+      theirsDir: theirs,
+      manifest: { version: 1, templateOwned: ['docs/guides/'], userOwned: [] },
+      mergeFile: fakeMerge,
+    })
+
+    expect(statusOf(p.entries, 'docs/guides/plugins.md')).toBe('add-conflict')
+    expect(p.conflicts.map((x) => x.path)).toEqual(['docs/guides/plugins.md'])
   })
 
   it('resolves to unchanged (no false conflict) when the never-synced instance copy already matches theirs', async () => {

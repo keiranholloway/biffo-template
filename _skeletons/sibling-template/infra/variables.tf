@@ -48,7 +48,7 @@ variable "cors_origins" {
 }
 
 # ── Two-phase CDN registration (see modules/cloud/aws/cdn's sibling_origins
-# in the core project, and README.md's "Registering with the core project"
+# in the core project, and README.md's "The two-phase CDN registration"
 # section) ─────────────────────────────────────────────────────────────────
 
 variable "parent_cloudfront_distribution_arn" {

@@ -38,7 +38,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { makeTmpDir, removeTmpDir } from '../test-utils/tmp.js'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -72,11 +72,13 @@ function buildFixture(): string {
 
 /** A stub `gitleaks` on PATH that blocks for a while before exiting clean --
  * standing in for a real scan run against a large tree, so the scratch dir
- * `gitleaks_tracked_only` created is still there when the kill arrives. */
+ * `gitleaks_tracked_only` created is still there when the kill arrives. It
+ * sleeps well past the cleanup poll's timeout below, so a scan that finishes on
+ * its own (and removes the dir inline) can never pass for an interrupted one. */
 function buildGitleaksStub(fixtureDir: string): string {
   const stubBin = join(fixtureDir, '_stub-bin')
   mkdirSync(stubBin, { recursive: true })
-  writeFileSync(join(stubBin, 'gitleaks'), '#!/bin/sh\nsleep 10\nexit 0\n')
+  writeFileSync(join(stubBin, 'gitleaks'), '#!/bin/sh\nsleep 30\nexit 0\n')
   chmodSync(join(stubBin, 'gitleaks'), 0o755)
   return stubBin
 }
@@ -129,9 +131,12 @@ describe('verify.sh leaves no orphaned /tmp scratch dir when killed mid-run (#19
       // Simulate a terminal Ctrl-C / session kill / process-tree teardown:
       // signal the whole group, not just verify.sh's own pid.
       process.kill(-child.pid!, 'SIGTERM')
-      await sleep(500)
-
-      expect(gitleaksScratchDirs(scratchTmp)).toEqual([])
+      // Poll here too: how long the trap takes depends on how loaded the
+      // machine is (#2625).
+      await vi.waitFor(() => expect(gitleaksScratchDirs(scratchTmp)).toEqual([]), {
+        timeout: 10_000,
+        interval: 100,
+      })
     } finally {
       try {
         process.kill(-child.pid!, 'SIGKILL')

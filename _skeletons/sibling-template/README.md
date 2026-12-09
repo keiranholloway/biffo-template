@@ -225,17 +225,23 @@ necessarily a two-step handshake, not something this repo's own
    Gateway first (`var.parent_cloudfront_distribution_arn` left empty — see
    `infra/variables.tf` — so the bucket policy step is skipped; there's no
    distribution ARN to trust yet).
-2. It then opens a PR against the **core project's** repo, appending this
+2. It then opens a PR against the **core project's** repo, adding this
    sibling's `{ name, bucket_regional_domain }` to
-   `infra/siblings.auto.tfvars.json`. Once a human merges that PR and the
-   core project redeploys, `baseurl.com/<name>/*` starts routing to this
-   sibling's bucket, and the real distribution ARN exists.
-3. Set `parent_cloudfront_distribution_arn` (as `PARENT_CLOUDFRONT_DISTRIBUTION_ARN`,
-   a GitHub Environment variable) and re-run `.github/workflows/deploy.yml`
-   (`workflow_dispatch`) to add the bucket policy in a second apply.
+   `infra/environments/<env>/siblings.auto.tfvars.json`. Once a human merges
+   that PR and the core project redeploys, `baseurl.com/<name>/*` starts
+   routing to this sibling's bucket.
+3. Run `biffo deploy <environment>` on the **core project**. The CLI sets
+   `PARENT_CLOUDFRONT_DISTRIBUTION_ARN` (which becomes
+   `var.parent_cloudfront_distribution_arn`) on this repo's GitHub
+   Environment, along with the other core values — **don't set it by hand**.
+   Pushing to the core project's `dev` does not set it.
+4. Re-run this repo's `.github/workflows/deploy.yml` to add the bucket policy
+   in a second apply. `biffo deploy` does not trigger it: push to the
+   environment's branch (`dev`, `staging`, or `main` for prod), or dispatch it,
+   e.g. `gh workflow run deploy.yml --ref dev -f environment=dev`.
 
-This ordering is a real dependency, not a bug — don't skip step 3 or the
-core project's CloudFront will get an origin it isn't allowed to read from.
+This ordering is a real dependency, not a bug — don't skip steps 3 and 4 or
+the core project's CloudFront will get an origin it isn't allowed to read from.
 
 ## Contribution guidelines
 
@@ -289,5 +295,5 @@ this repo's own `statusChecks` list — see that method's third parameter):
    via `TF_VAR_core_cognito_*` for JWT validation (its Terraform derives a JWKS
    URL from the pool id). They are no longer inlined into the frontend bundle —
    the frontend resolves the core's Cognito identity at runtime (#403).
-5. Open the registration PR against your core project (`infra/siblings.auto.tfvars.json`)
+5. Open the registration PR against your core project (`infra/environments/<env>/siblings.auto.tfvars.json`)
    yourself, or let `biffo sibling create` do it for you.

@@ -105,7 +105,12 @@ _verify_cleanup_tmp() {
   # space-separated paths accumulated over the run.
   [ -n "$_VERIFY_TMP_PATHS" ] && rm -rf $_VERIFY_TMP_PATHS
 }
-trap _verify_cleanup_tmp EXIT HUP INT TERM
+trap _verify_cleanup_tmp EXIT
+# A signal trap that returns lets the script carry on into the next command;
+# exit instead (128 + signal number), which runs the EXIT trap above (#2625).
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 LIST=""
 [ "${1:-}" = "--list" ] && LIST=1
@@ -1764,8 +1769,16 @@ fi
 # and scans that copy. Relative paths inside the copy match the repo, so the
 # existing path-based `.gitleaks.toml` allowlist entries keep working unchanged.
 gitleaks_tracked_only() {
-  _gl_dir=$(mktemp -d "${TMPDIR:-/tmp}/biffo-gitleaks.XXXXXX") || return 1
+  # Name first, track, THEN create: with `mktemp -d` a signal could land after
+  # the directory existed and before it was tracked (#2625).
+  _gl_dir=$(mktemp -u "${TMPDIR:-/tmp}/biffo-gitleaks.XXXXXX") || return 1
+  _gl_tracked="$_VERIFY_TMP_PATHS"
   _verify_track_tmp "$_gl_dir"
+  mkdir -m 700 "$_gl_dir" || {
+    # Not ours (the name was taken), so it must not be swept on exit.
+    _VERIFY_TMP_PATHS="$_gl_tracked"
+    return 1
+  }
   _gl_root=$(git rev-parse --show-toplevel) || {
     rm -rf "$_gl_dir"
     return 1

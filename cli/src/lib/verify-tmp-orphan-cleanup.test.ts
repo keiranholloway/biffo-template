@@ -17,7 +17,8 @@
  * all between the `mktemp -d` and the `rm -rf` that only fires on a normal
  * return. This test targets that window specifically, with a stubbed
  * `gitleaks` binary that sleeps, so the scratch dir is guaranteed to still
- * exist when the interrupt arrives.
+ * exist when the interrupt arrives. A second case covers the other end of the
+ * window: the interrupt arriving while the dir is still being created (#2625).
  *
  * Signalling only `verify.sh`'s own pid (not its process group) defers the
  * shell's pending trap until the currently-running foreground command (the
@@ -35,7 +36,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
@@ -75,12 +76,33 @@ function buildFixture(): string {
  * `gitleaks_tracked_only` created is still there when the kill arrives. It
  * sleeps well past the cleanup poll's timeout below, so a scan that finishes on
  * its own (and removes the dir inline) can never pass for an interrupted one. */
-function buildGitleaksStub(fixtureDir: string): string {
+function buildGitleaksStub(fixtureDir: string, scanStarted: string): string {
   const stubBin = join(fixtureDir, '_stub-bin')
   mkdirSync(stubBin, { recursive: true })
-  writeFileSync(join(stubBin, 'gitleaks'), '#!/bin/sh\nsleep 30\nexit 0\n')
+  writeFileSync(join(stubBin, 'gitleaks'), `#!/bin/sh\n: > '${scanStarted}'\nsleep 30\nexit 0\n`)
   chmodSync(join(stubBin, 'gitleaks'), 0o755)
   return stubBin
+}
+
+/** Holds up whichever command creates the scratch dir for 400ms after it
+ * exists, ignoring TERM meanwhile -- a descheduled process on a busy machine,
+ * made deterministic. */
+function buildSlowCreateStubs(stubBin: string): void {
+  for (const cmd of ['mkdir', 'mktemp']) {
+    const real = execFileSync('sh', ['-c', `command -v ${cmd}`], { encoding: 'utf8' }).trim()
+    writeFileSync(
+      join(stubBin, cmd),
+      `#!/bin/sh
+trap '' TERM
+'${real}' "$@" || exit
+case "$*" in
+  -u*) ;;
+  *biffo-gitleaks.*) sleep 0.4 ;;
+esac
+`,
+    )
+    chmodSync(join(stubBin, cmd), 0o755)
+  }
 }
 
 function gitleaksScratchDirs(scratchTmp: string): string[] {
@@ -88,10 +110,15 @@ function gitleaksScratchDirs(scratchTmp: string): string[] {
 }
 
 describe('verify.sh leaves no orphaned /tmp scratch dir when killed mid-run (#1930)', () => {
-  it('removes the gitleaks scratch dir even when interrupted mid-scan', async () => {
+  it.each([
+    { when: 'mid-scan', slowCreate: false },
+    { when: 'while it is being created', slowCreate: true },
+  ])('removes the gitleaks scratch dir even when interrupted $when', async ({ slowCreate }) => {
     const fixtureDir = buildFixture()
     const scratchTmp = makeTmpDir('verify-tmp-orphan-scratch')
-    const stubBin = buildGitleaksStub(fixtureDir)
+    const scanStarted = join(fixtureDir, '_scan-started')
+    const stubBin = buildGitleaksStub(fixtureDir, scanStarted)
+    if (slowCreate) buildSlowCreateStubs(stubBin)
 
     const child = spawn('sh', [SCRIPT], {
       cwd: fixtureDir,
@@ -127,6 +154,13 @@ describe('verify.sh leaves no orphaned /tmp scratch dir when killed mid-run (#19
         found,
         'gitleaks_tracked_only never created its scratch dir -- fixture wiring is broken, not the thing under test',
       ).toBeDefined()
+      // Mid-scan means the scan is running: the dir appears well before that.
+      if (!slowCreate) {
+        await vi.waitFor(() => expect(existsSync(scanStarted)).toBe(true), {
+          timeout: 5_000,
+          interval: 100,
+        })
+      }
 
       // Simulate a terminal Ctrl-C / session kill / process-tree teardown:
       // signal the whole group, not just verify.sh's own pid.

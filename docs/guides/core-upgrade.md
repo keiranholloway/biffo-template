@@ -40,7 +40,7 @@ Ownership is declared in the template's `core-manifest.json`. Only **template-ow
 
 On any ambiguity, user-owned wins — the upgrade is fail-closed and never touches a path it isn't sure the template owns.
 
-**The first upgrade after `docs/guides/` became template-owned:** a guide of yours that differs from the target version is reported as an `add-conflict`, even if you never edited it. `--apply` then needs `--allow-conflicts`, and the PR carries the target version of that file (no conflict markers). Check the diff for any local text you want to keep, and move it outside `docs/guides/`.
+**The first upgrade after `docs/guides/` became template-owned:** a guide you never edited (identical to the template's copy at your current core version) is updated to the target version as `take-theirs`. A guide that differs from both that copy and the target version, or that has no copy at your current version and differs from the target, is reported as an `add-conflict`. `--apply` then needs `--allow-conflicts`, and the PR carries the target version of that file (no conflict markers). Check the diff for any local text you want to keep, and move it outside `docs/guides/`.
 
 ### The boundary is guarded at commit time, not just at upgrade time
 

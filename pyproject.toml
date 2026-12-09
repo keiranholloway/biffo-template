@@ -15,8 +15,16 @@ exclude = ["services/_plugins"]
 #   dnspython >=2.9.2: CVE-2026-114605, CVE-2026-128089
 #   filelock >=4.3.0: CVE-2026-144405 (fixed in 4.2.12) and the other filelock
 #     advisories on 3.29.4, the latest of which are fixed in 4.3.0
+#   pillow >=13.0.0: CVE-2026-112891, CVE-2026-112895, CVE-2026-112900
 [tool.uv]
-constraint-dependencies = ["anyio>=4.14.2", "pyjwt>=2.14.0", "urllib3>=2.8.0", "dnspython>=2.9.2", "filelock>=4.3.0"]
+constraint-dependencies = [
+  "anyio>=4.14.2",
+  "pyjwt>=2.14.0",
+  "urllib3>=2.8.0",
+  "dnspython>=2.9.2",
+  "filelock>=4.3.0",
+  "pillow>=13.0.0",
+]
 
 # ============================================================================
 # Ruff — SINGLE authoritative config (issue #345).

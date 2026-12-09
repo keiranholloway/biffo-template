@@ -79,20 +79,19 @@ If it fails partway through (network blip, a typo in the config, credentials tha
 
 ## 3. Finish wiring the new repo
 
-As of `sibling-wiring.ts` (#337), steps 2 and 4 below are **no longer manual** —
-they used to be, and this section drifted ~3.5 weeks out of date describing
-already-automated work as something to do by hand (biffo-template#737). The
-only remaining manual step is the human review gate in step 1:
+As of `sibling-wiring.ts` (#337), no GitHub variable or secret on the new repo is
+set by hand: the core project's `biffo deploy` sets them. You still merge the
+registration PR, run that command, and deploy the sibling:
 
 1. **Merge the registration PR** it opened against your core project. Until this merges, `baseurl.com/<name>` doesn't route anywhere yet.
-2. **Deploy the core project** (`biffo deploy <environment>`, or push to the core project's own `dev`). Its deploy workflow now automatically pushes `CORE_COGNITO_USER_POOL_ID`, `CORE_COGNITO_CLIENT_ID`, `CORE_API_URL`, `CORE_PORTAL_URL`, the `SIBLING_GITHUB_TOKEN` repo secret, and (once the registration PR has merged) `PARENT_CLOUDFRONT_DISTRIBUTION_ARN`/`_ID` to **every registered sibling**, at the matching environment scope. **Do not set any of these by hand** — a manually-set value can conflict with what the next core deploy writes, and the whole point of `sibling-wiring.ts` is that nothing here needs a person.
-3. **Push to `dev`** (or trigger the "Deploy" workflow manually) in the new sibling repo. This runs its own `terraform apply`, builds the frontend, and deploys the Lambda — none of this happens as part of `biffo sibling create` itself, which only talks to the GitHub and AWS _control planes_, never runs Terraform directly. If step 2 hasn't happened yet for this environment, the sibling's own deploy still runs but the app is pointed at nothing until it does — re-run this Deploy workflow after the core project's next deploy.
+2. **Run `biffo deploy <environment>` on the core project.** The CLI performs the wiring itself, after its deploy workflows succeed: it pushes `CORE_COGNITO_USER_POOL_ID`, `CORE_COGNITO_CLIENT_ID`, `CORE_API_URL`, `CORE_PORTAL_URL`, `CORS_ORIGINS_JSON` and `PARENT_CLOUDFRONT_DISTRIBUTION_ARN`/`_ID` to **every sibling registered for that environment**, at the matching environment scope, plus the `SIBLING_GITHUB_TOKEN` repo secret. **Pushing to the core project's `dev` does not do this** — no workflow wires siblings. The CLI skips the wiring, with a warning, if the run has no readable Terraform outputs or no GitHub token. **Do not set any of these by hand** — a manually-set value can conflict with what the next `biffo deploy` writes.
+3. **Push to `dev`** (or trigger the "Deploy" workflow manually) in the new sibling repo. This runs its own `terraform apply`, builds the frontend, and deploys the Lambda — none of this happens as part of `biffo sibling create` itself, which only talks to the GitHub and AWS _control planes_, never runs Terraform directly. If step 2 hasn't happened yet for this environment, the sibling's own deploy still runs but the app is pointed at nothing until it does — re-run this Deploy workflow after running `biffo deploy <environment>` on the core project. `biffo deploy` does not trigger it for you.
 
-Two-phase CDN registration (the sibling's bucket policy needing the core's real CloudFront ARN, which only exists after the registration PR has merged) still can't be one-phase — see ADR-0007 — but the second phase is now automatic too: `sibling-wiring.ts` fires from `biffo deploy` (the CORE deploy), the first moment every value exists at once, and pushes `PARENT_CLOUDFRONT_DISTRIBUTION_ARN`/`_ID` itself. You do not need to read Terraform state or set these variables by hand.
+Two-phase CDN registration (the sibling's bucket policy needing the core's real CloudFront ARN, which only exists after the registration PR has merged) still can't be one-phase — see ADR-0007 — but the second phase is now automatic too: `sibling-wiring.ts` fires from `biffo deploy` (the CORE deploy), the first moment every value exists at once, and pushes `PARENT_CLOUDFRONT_DISTRIBUTION_ARN`/`_ID` itself. You do not need to read Terraform state or set these variables by hand. The bucket policy is applied by the sibling's next Deploy run after that.
 
 ## 4. Verify it
 
-Once both deploys (core project's redeploy after the registration PR, and the sibling's own deploy) have gone through, visit `baseurl.com/<name>` while already signed into the core portal in the same browser. You should land straight on:
+Once both deploys (the core project's `biffo deploy` after the registration PR merged, then the sibling's own deploy) have gone through, visit `baseurl.com/<name>` while already signed into the core portal in the same browser. You should land straight on:
 
 ```
 <name> - Hello <your-username>

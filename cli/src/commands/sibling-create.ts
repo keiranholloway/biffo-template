@@ -1189,8 +1189,9 @@ function buildRegistrationPrBody(
     '',
     "This sibling's own S3 bucket policy still needs this distribution's real ARN " +
       '(a two-phase handshake — see the sibling repo\'s README, "The two-phase CDN registration"). ' +
-      'Once this PR merges and this project redeploys, set `PARENT_CLOUDFRONT_DISTRIBUTION_ARN` on the ' +
-      'sibling repo and re-run its deploy workflow.',
+      'Once this PR merges, run `biffo deploy <environment>` on this project: it sets ' +
+      "`PARENT_CLOUDFRONT_DISTRIBUTION_ARN` on the sibling repo (don't set it by hand). " +
+      "Then re-run the sibling's deploy workflow.",
   ].join('\n')
 }
 

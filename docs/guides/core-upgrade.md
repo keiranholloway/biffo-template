@@ -463,7 +463,9 @@ What you must do:
    already self-heals (it resolves the core's _non-secret_ client config at
    runtime, #403); its backend does not, because redeploying infrastructure is
    the correct response to a changed dependency. So after the core deploy lands,
-   trigger each registered sibling's Deploy workflow. Then run `biffo sibling
+   run `biffo deploy <environment>` on the core (it pushes the new pool id to
+   each registered sibling; a push-triggered deploy does not), then trigger each
+   sibling's Deploy workflow. Then run `biffo sibling
    check-identity` from the core: it compares every sibling's baked pool id (and
    the published identity document) against the live pool and fails loudly on any
    still pointing at the old one (#400), so you can confirm they have all caught

@@ -120,8 +120,8 @@ current.
 - **Real coupling hides behind a "separate repo" story.** A sibling is
   independently deployed, but `sibling create` still opens a PR against the
   *core* repo's Terraform inputs (`siblings.auto.tfvars.json`), and every
-  core deploy pushes fresh identity values into the sibling's GitHub
-  Environment. A sibling that predates a Cognito pool rotation, a CDN
+  `biffo deploy` of the core pushes fresh identity values into the sibling's
+  GitHub Environment. A sibling that predates a Cognito pool rotation, a CDN
   variable rename, or a change to `wireSiblingsAfterCoreDeploy`'s pushed
   variable set can silently stop receiving what it expects — there's a
   pre-flight check for CDN routing support (`assertCoreSupportsSiblingRouting`)

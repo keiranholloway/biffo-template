@@ -314,6 +314,7 @@ jobs:
         with:
           name: bandit-report
           path: services/api/bandit-report.json
+          retention-days: 14
       - name: Routing smoke test — self-test
         if: ${{ !cancelled() }}
         # Not exercising this repo's own deployment (CI has none to reach) —

@@ -131,16 +131,16 @@ wheels = [
 
 [[package]]
 name = "biffo-plugin-sdk"
-version = "1.9.0"
+version = "1.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aws-lambda-powertools" },
     { name = "httpx" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/10/87/27db41273727cebfeeecfa89fde73d431b20d9d037048afd476f589e5828/biffo_plugin_sdk-1.9.0.tar.gz", hash = "sha256:a5d7dff99885b2cd9338099590a0ac071e42da86f2472fb00924dfb54939b405", size = 102752, upload-time = "2026-10-03T16:28:26.355Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bb/d6/711a955b6183e872d7cae17ab21b39d7f10d412da71e2d5d8b150df5927f/biffo_plugin_sdk-1.10.0.tar.gz", hash = "sha256:65522c5c794414dfd32f9f615b68de99b72bd0ada65ff22dc10b2be09b389e19", size = 104177, upload-time = "2026-12-30T14:39:33.721Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d4/c9/9af1df5e3795d07e9c33eb2d93b8dbd1ddf47acc605113b203e01fd527ef/biffo_plugin_sdk-1.9.0-py3-none-any.whl", hash = "sha256:9b49e3512fee7e8de875fa110f2aa84efc429123da0f3e129a16dcf4c4cae70a", size = 65342, upload-time = "2026-10-03T16:28:24.901Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/36/9ae133cd1681025aa387c0ea687d3d431b4a895608789b42f29286821889/biffo_plugin_sdk-1.10.0-py3-none-any.whl", hash = "sha256:171c4b92db2fdc804affa9a003585512f81cee9743577d3129e12380774c648a", size = 66925, upload-time = "2026-12-30T14:39:32.208Z" },
 ]
 
 [package.optional-dependencies]

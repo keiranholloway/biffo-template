@@ -6,22 +6,22 @@ settings:
 
 overrides:
   cross-spawn@>=7.0.0 <7.1.0: '>=7.1.0 <8'
-  postcss@<8.5.18: '>=8.5.18'
-  sharp@<0.35.5: '>=0.35.5'
-  postcss-selector-parser@<7.1.6: '>=7.1.6'
-  brace-expansion@<5.0.12: '>=5.0.12'
-  undici@<7.29.0: '>=7.29.0'
-  undici@>=8.0.0 <8.12.2: '>=8.12.2'
-  vite@<6.4.4: '>=6.4.4'
-  launch-editor@<2.14.2: '>=2.14.2'
-  fast-uri@<4.1.5: '>=4.1.5'
+  postcss@<8.5.18: '>=8.5.18 <9'
+  sharp@<0.35.5: '>=0.35.5 <0.36'
+  postcss-selector-parser@<7.1.6: '>=7.1.6 <8'
+  brace-expansion@<5.0.12: '>=5.0.12 <6'
+  undici@<7.29.0: '>=7.29.0 <8'
+  undici@>=8.0.0 <8.12.2: '>=8.12.2 <9'
+  vite@<6.4.4: '>=6.4.4 <7'
+  launch-editor@<2.14.2: '>=2.14.2 <3'
+  fast-uri@<4.1.5: '>=4.1.5 <5'
   js-yaml@<4.3.2: '>=4.3.2 <5'
   nanoid@<3.3.17: '>=3.3.17 <4'
-  browserslist@<4.28.7: '>=4.28.7'
-  esbuild@<0.28.1: '>=0.28.1'
-  source-map-js@<1.2.2: '>=1.2.2'
+  browserslist@<4.28.7: '>=4.28.7 <5'
+  esbuild@<0.28.1: '>=0.28.1 <0.29'
+  source-map-js@<1.2.2: '>=1.2.2 <2'
   parse5@>=7.0.0 <8.1.1: '>=8.1.1 <9'
-  cli@<1.0.0: '>=1.0.0'
+  cli@<1.0.0: '>=1.0.0 <2'
 
 importers:
 
@@ -119,7 +119,7 @@ importers:
         specifier: ^30.0.1
         version: 30.0.1
       postcss:
-        specifier: '>=8.5.18'
+        specifier: '>=8.5.18 <9'
         version: 8.5.23
       prettier-plugin-tailwindcss:
         specifier: ^0.6.9
@@ -1888,7 +1888,7 @@ packages:
     resolution: {integrity: sha512-gUu9hwfWvvEDBBmgtAowQCojwZmJ5mcLn3aufeCsitijs3+f2NsrPtlAWIR6OPiqljl96GVCUbLe0HyqIpVaoA==}
     engines: {node: ^14.18.0 || >=16.0.0}
     peerDependencies:
-      vite: '>=6.4.4'
+      vite: '>=6.4.4 <7'
 
   '@vitest/expect@4.1.11':
     resolution: {integrity: sha512-VX2x5vNJXET47KAFzwERI+KRMtTTCSWTfSMKsW7JsUsXV4psq++e3DvZpuTDOpHcxytiDs6p2nhVb2tVDiiUYw==}
@@ -1900,7 +1900,7 @@ packages:
     resolution: {integrity: sha512-2XJVD55d1o5AZous5CCGKS74g/riOj9odEt2bQpCVZeblHyHdnMeFl4jl0XjU21stf4mbjUkew2eXQZt65g5CQ==}
     peerDependencies:
       msw: ^2.4.9
-      vite: '>=6.4.4'
+      vite: '>=6.4.4 <7'
     peerDependenciesMeta:
       msw:
         optional: true
@@ -2049,7 +2049,7 @@ packages:
     engines: {node: ^10 || ^12 || >=14}
     hasBin: true
     peerDependencies:
-      postcss: '>=8.5.18'
+      postcss: '>=8.5.18 <9'
 
   available-typed-arrays@1.0.7:
     resolution: {integrity: sha512-wvUjBtSGN7+7SjNpq/9M2Tg350UZD3q62IFZLbRAR1bSMlCo1ZaeW+BJ+D090e4hIIZLBcTDWe4Mh4jvUDajzQ==}
@@ -2119,7 +2119,7 @@ packages:
     resolution: {integrity: sha512-3WrrOuZiyaaZPWiEt4G3+IffISVC9HYlWueJEBWED4ZH4aIAC2PnkdnuRrR94M+w6yGWn4AglWtJtBI8YqvgoA==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
     peerDependencies:
-      esbuild: '>=0.28.1'
+      esbuild: '>=0.28.1 <0.29'
 
   cac@6.7.14:
     resolution: {integrity: sha512-b6Ilus+c3RrdDk+JhLKUAQfzzgLEPy6wcXqS7f/xe1EETvsDP6GORG7SFuOs6cID5YkqchW/LXZbX5bc8j7ZcQ==}
@@ -3498,20 +3498,20 @@ packages:
     resolution: {integrity: sha512-hpr+J05B2FVYUAXHeK1YyI267J/dDDhMU6B6civm8hSY1jYJnBXxzKDKDswzJmtLHryrjhnDjqqp/49t8FALew==}
     engines: {node: '>=14.0.0'}
     peerDependencies:
-      postcss: '>=8.5.18'
+      postcss: '>=8.5.18 <9'
 
   postcss-js@4.1.0:
     resolution: {integrity: sha512-oIAOTqgIo7q2EOwbhb8UalYePMvYoIeRY2YKntdpFQXNosSu3vLrniGgmH9OKs/qAkfoj5oB3le/7mINW1LCfw==}
     engines: {node: ^12 || ^14 || >= 16}
     peerDependencies:
-      postcss: '>=8.5.18'
+      postcss: '>=8.5.18 <9'
 
   postcss-load-config@6.0.1:
     resolution: {integrity: sha512-oPtTM4oerL+UXmx+93ytZVN82RrlY/wPUV8IeDxFrzIjXOLF1pN+EmKPLbubvKHT2HC20xXsCAH2Z+CKV6Oz/g==}
     engines: {node: '>= 18'}
     peerDependencies:
       jiti: '>=1.21.0'
-      postcss: '>=8.5.18'
+      postcss: '>=8.5.18 <9'
       tsx: ^4.8.1
       yaml: ^2.4.2
     peerDependenciesMeta:
@@ -3528,7 +3528,7 @@ packages:
     resolution: {integrity: sha512-HQbt28KulC5AJzG+cZtj9kvKB93CFCdLvog1WFLf1D+xmMvPGlBstkpTEZfK5+AN9hfJocyBFCNiqyS48bpgzQ==}
     engines: {node: '>=12.0'}
     peerDependencies:
-      postcss: '>=8.5.18'
+      postcss: '>=8.5.18 <9'
 
   postcss-selector-parser@7.1.6:
     resolution: {integrity: sha512-7qASPzhKF2l2KLboRZux8CCTRMdGiV08vWmyKzPz22qZ7ZjQBOeY7rNzNoCLSUiftJ7HUq0GERHmxw/t0dCdMw==}
@@ -4061,7 +4061,7 @@ packages:
     peerDependencies:
       '@microsoft/api-extractor': ^7.36.0
       '@swc/core': ^1
-      postcss: '>=8.5.18'
+      postcss: '>=8.5.18 <9'
       typescript: '>=4.5.0'
     peerDependenciesMeta:
       '@microsoft/api-extractor':
@@ -4164,7 +4164,7 @@ packages:
     resolution: {integrity: sha512-UQ+MSxlhRm1bzjhU+DcuXfjFO1FzNtqhK5+9Yvlp90ItDLk5vT932A0rFu619nf7RVS+Y/VeaUW1jaRDqZ8VJw==}
     hasBin: true
     peerDependencies:
-      browserslist: '>=4.28.7'
+      browserslist: '>=4.28.7 <5'
 
   uri-js@4.4.1:
     resolution: {integrity: sha512-7rKUyy33Q1yc98pQ1DAmLtwX109F7TIfWlW1Ydo8Wl1ii1SeHieeh0HHfPeL2fMXK6z0s8ecKs9frCuLJvndBg==}
@@ -4228,7 +4228,7 @@ packages:
       '@vitest/ui': 4.1.11
       happy-dom: '*'
       jsdom: '*'
-      vite: '>=6.4.4'
+      vite: '>=6.4.4 <7'
     peerDependenciesMeta:
       '@edge-runtime/vm':
         optional: true

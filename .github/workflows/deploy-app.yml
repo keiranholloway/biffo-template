@@ -227,10 +227,16 @@ jobs:
           # does not exist" is what the Deploy job saw downstream, discovered
           # only once #1159's sync-exclude fix stopped masking it.
           include-hidden-files: true
+          # Long enough to rerun a failed deploy job; artifact storage is billed.
+          retention-days: 3
       - uses: actions/upload-artifact@v5
         with:
           name: api-service-dev
-          path: services/api/
+          # services/api/ stays the artifact root: an exclude does not move it.
+          path: |
+            services/api/
+            !services/api/tests/
+          retention-days: 3
 
   deploy-dev:
     name: Deploy to dev
@@ -1139,10 +1145,16 @@ jobs:
           # does not exist" is what the Deploy job saw downstream, discovered
           # only once #1159's sync-exclude fix stopped masking it.
           include-hidden-files: true
+          # Long enough to rerun a failed deploy job; artifact storage is billed.
+          retention-days: 3
       - uses: actions/upload-artifact@v5
         with:
           name: api-service-staging
-          path: services/api/
+          # services/api/ stays the artifact root: an exclude does not move it.
+          path: |
+            services/api/
+            !services/api/tests/
+          retention-days: 3
 
   deploy-staging:
     name: Deploy to staging
@@ -2058,10 +2070,16 @@ jobs:
           # does not exist" is what the Deploy job saw downstream, discovered
           # only once #1159's sync-exclude fix stopped masking it.
           include-hidden-files: true
+          # Long enough to rerun a failed deploy job; artifact storage is billed.
+          retention-days: 3
       - uses: actions/upload-artifact@v5
         with:
           name: api-service-prod
-          path: services/api/
+          # services/api/ stays the artifact root: an exclude does not move it.
+          path: |
+            services/api/
+            !services/api/tests/
+          retention-days: 3
 
   deploy-prod:
     name: Deploy to prod

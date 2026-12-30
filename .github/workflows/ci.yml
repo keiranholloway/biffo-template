@@ -739,6 +739,7 @@ jobs:
           name: python-coverage
           path: coverage.json
           if-no-files-found: error
+          retention-days: 14
       # ── Error-branch coverage ──────────────────────────────────────────
       #
       # Fails only when error handling is ADDED with nothing exercising it
@@ -1125,6 +1126,7 @@ jobs:
         with:
           name: bandit-report
           path: bandit-report.json
+          retention-days: 14
 
   security-secrets:
     name: Secret Scan

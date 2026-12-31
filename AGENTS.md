@@ -790,14 +790,16 @@ first, and it is there now.
 - **`overridesFloor`** — a `target → canonical source` map that checks
   `pnpm.overrides` in one direction: a repo may declare extra overrides, but
   must not be **missing** a key the canonical copy declares, nor hold a
-  `>=A` / `>=A <B` value **looser** than the canonical one.
+  `>=A` / `>=A <B` value **looser** than the canonical one. A sync round adds
+  missing keys, removes superseded ones, and replaces a value only where it is
+  strictly wider than canonical.
 - **`keyMustBeUniform`** — a `file → dotted key path → baseline variant
 count` map for a **subtree** of a file that should read identically even
   though the file as a whole legitimately differs per repo.
 
-`mustBeUniform`, `overridesFloor` and `keyMustBeUniform` are the three lists
-that **never write** — `scripts/shared-sync.sh --check` only measures them and
-reports; nothing is copied or overwritten. See below for why.
+`mustBeUniform` and `keyMustBeUniform` **never write** —
+`scripts/shared-sync.sh --check` only measures them and reports.
+`overridesFloor` writes only the narrow edits above. See below for why.
 
 The mechanism can backfill — that is what `files` and `filesFromSkeleton` are.
 `filesIfPresent` is how you say a file must not be created, only kept current,
@@ -939,8 +941,8 @@ disagreed about its value. **`overridesFloor`** was built first, the same
 morning, for the absence half: it compared override **keys** in one direction
 — extra is fine, missing is the defect — and its first real run correctly
 flagged `tabsii-intake` as `MISSING: undici@<7.29.0`. It now also reports a
-plain-range value **looser** than the canonical one (#2640, `--check` only),
-but no other disagreement between two present values. **`keyMustBeUniform`** is the
+plain-range value **looser** than the canonical one (#2640), and a round
+rewrites one that is strictly wider (#2642), but it judges no other disagreement between two present values. **`keyMustBeUniform`** is the
 sixth list, built for exactly that gap — the value at a key path, canonicalised
 (object keys sorted recursively, so field order cannot manufacture a false
 variant) and compared across every repo that holds the file, with absence
@@ -971,25 +973,23 @@ merge rather than overwrite, and (3) confidence the JSON write does not
 produce a reformatter diff, were never about _this_ divergence specifically
 and stay open for the next one `keyMustBeUniform` finds.
 
-**`overridesFloor` gained a writer anyway (#1352, 2026-08-09) — deliberately
-narrower than what `keyMustBeUniform` was withholding.** `scripts/
-shared-sync.sh --deliver-overrides` calls a new `apply_overrides_floor()`
-function that adds a key the canonical copy declares and a holder is
-**missing entirely**, and never touches a key the holder already has,
-whatever its value. That restriction is why it does not reopen the risk
-`keyMustBeUniformNote` describes: the risk is scoped to a key that is
-_present_ with a value that might be wrong, and there is no such key to get
-wrong when the key is simply absent. It writes via a textual splice — only
-new lines inserted after `"overrides": {`, nothing else in the file touched
-or reformatted — verified by re-parsing the result before it is written,
-which is precondition (3) made structural rather than merely promised. It
-closes the `nanoid`/`js-yaml` shape this section leads with; it does not
-touch the `undici`/`sharp` shape, which stays exactly where
-`keyMustBeUniform` already puts it. **It is dry-run only in this version** —
-every run stages a real worktree, applies and verifies the splice, reports,
-and discards it, but never pushes and never opens a PR. Wiring up real
-delivery is follow-up work with its own review, not something this change
-claims to have proven safe.
+**`overridesFloor` gained a writer anyway (#1352) — deliberately narrower than
+what `keyMustBeUniform` was withholding.** `apply_overrides_floor()` in
+`scripts/shared-sync.sh` adds a key the canonical copy declares and a holder is
+**missing entirely**, and removes a superseded key (an older `pkg@<X` selector
+for a floor the canonical raised). It makes one change to the value of a key the
+holder already has (#2642): where both values are plain `>=A` or `>=A <B`
+ranges and the holder's is **strictly wider** — floor no higher, upper bound
+absent or no lower, and the two differ — it is replaced by the canonical value.
+So `">=6.4.4"` becomes `">=6.4.4 <7"`. A holder with a higher floor is reported
+but not rewritten, because replacing it would lower a security floor, and any
+other form (`sharp`'s `^0.35.0`) is left alone. Edits are textual, one line per
+entry, verified by re-parsing before writing, and refused if an entry is not on
+a single line of its own.
+
+An ordinary round delivers this: a missing, superseded or strictly wider entry
+makes the repo drifted, and the `pnpm-lock.yaml` is regenerated in the same
+sync PR. `--deliver-overrides` previews it and never pushes.
 
 #### Reconcile before you distribute
 

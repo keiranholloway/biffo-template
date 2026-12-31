@@ -349,6 +349,8 @@ function runSync(
     candidateVerifyScript?: string
     /** Puts `makeFakePnpm`'s stub ahead of the real `pnpm` on `PATH`. */
     fakePnpm?: boolean
+    /** Body of a stub `pnpm` on `PATH`. */
+    pnpmStub?: string
     /** Body of a stub `npm` on `PATH`; with `tag`, the template is tagged `core-v<tag>`. */
     fakeNpm?: string
     tag?: string
@@ -399,6 +401,10 @@ function runSync(
   const binDir = join(base, 'bin')
   makeFakeGh(binDir, logFile)
   if (opts.fakePnpm) makeFakePnpm(binDir)
+  if (opts.pnpmStub !== undefined) {
+    writeFileSync(join(binDir, 'pnpm'), `#!/usr/bin/env bash\n${opts.pnpmStub}\n`)
+    chmodSync(join(binDir, 'pnpm'), 0o755)
+  }
   if (opts.fakeNpm !== undefined) {
     writeFileSync(join(binDir, 'npm'), `#!/usr/bin/env bash\n${opts.fakeNpm}\n`)
     chmodSync(join(binDir, 'npm'), 0o755)
@@ -1550,6 +1556,36 @@ describe('overridesFloor delivery, wired into the ship path (#1352)', () => {
     expect(written.pnpm.overrides['nanoid@<3.3.17']).toBe('>=3.3.17 <4')
   }, 120_000)
 
+  it('ships a repo whose ONLY drift is a strictly wider value, with its lockfile', () => {
+    const manifest = (vite: string) =>
+      JSON.stringify({ name: 'sat-wider', pnpm: { overrides: { 'vite@<6.4.4': vite } } }, null, 2)
+    const { run, satellites } = runSync([], {
+      overridesCanonical: manifest('>=6.4.4 <7'),
+      // Stands in for `pnpm install --lockfile-only`: the lockfile records the override.
+      pnpmStub:
+        'case "$*" in *--lockfile-only*) grep -o \'"vite@<6.4.4": "[^"]*"\' package.json > pnpm-lock.yaml ;; esac',
+      satellites: [
+        [
+          'sat-wider',
+          {
+            filesUpToDate: true,
+            seedFiles: {
+              'apps/frontend/package.json': manifest('>=6.4.4'),
+              'apps/frontend/pnpm-lock.yaml': '"vite@<6.4.4": ">=6.4.4"\n',
+            },
+          },
+        ],
+      ],
+    })
+
+    expect(run.out).toMatch(/sat-wider.*drifted/)
+    expect(run.status).toBe(0)
+    expect(run.ghCalls.filter((c) => c.startsWith('pr create'))).toHaveLength(1)
+    expect(pushedFile(satellites[0], 'apps/frontend/package.json')).toContain('">=6.4.4 <7"')
+    expect(pushedFile(satellites[0], 'apps/frontend/pnpm-lock.yaml')).toContain('">=6.4.4 <7"')
+    expect(run.ghCalls.join('\n')).toContain('strictly wider than canonical')
+  }, 120_000)
+
   it('never rewrites a key the repo already has, even if the value disagrees', () => {
     // Deliberately NOT `filesUpToDate` -- this repo already holds BOTH
     // canonical override keys (one disputed), so overridesFloor alone gives
@@ -1570,11 +1606,11 @@ describe('overridesFloor delivery, wired into the ship path (#1352)', () => {
                   pnpm: {
                     overrides: {
                       'postcss@<8.5.18': '>=8.5.18',
-                      // Present, disputed value -- the `sharp` shape. Must
+                      // Present, disputed value (a higher floor, not wider). Must
                       // survive untouched; only a truly ABSENT key may be
                       // added, and this repo has none (both canonical keys
                       // are present already).
-                      'nanoid@<3.3.17': '>=3.3.16',
+                      'nanoid@<3.3.17': '>=3.3.18',
                     },
                   },
                 },
@@ -1590,7 +1626,7 @@ describe('overridesFloor delivery, wired into the ship path (#1352)', () => {
     expect(run.status).toBe(0)
     expect(run.ghCalls.filter((c) => c.startsWith('pr create'))).toHaveLength(1)
     const written = JSON.parse(pushedFile(satellites[0], 'apps/frontend/package.json') ?? '{}')
-    expect(written.pnpm.overrides['nanoid@<3.3.17']).toBe('>=3.3.16')
+    expect(written.pnpm.overrides['nanoid@<3.3.17']).toBe('>=3.3.18')
     // And the PR body must not falsely claim an overrides delivery that
     // never happened -- `ship_repo` only lists a path it actually diffed.
     expect(run.ghCalls.join('\n')).not.toContain('pnpm.overrides floor')

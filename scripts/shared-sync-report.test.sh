@@ -143,5 +143,15 @@ set -e
 if [ "$RC" -eq 1 ] && grep -q 'LOOSER .*sat-a .*vite@<6.4.4: ">=6.4.4" is looser than canonical ">=6.4.4 <7"' "$TMP/c13/calls"; then
   ok "13 LOOSER per-repo line (repo, key, both values) in the body"; else bad "13" "rc=$RC $(cat "$TMP/c13/calls")"; fi
 
+# 14: a replaceable LOOSER line is not listed as needing a hand edit (#2642)
+run c14 1 0 success 3600 '[]'
+printf '    \033[31mLOOSER      \033[0m sat-a                    vite@<6.4.4: ">=6.4.4" is looser than canonical ">=6.4.4 <7" (replaceable: a round rewrites it)\n' >> "$TMP/c14/check.log"
+: > "$TMP/c14/calls"
+STUBDIR="$TMP/c14" PATH="$TMP/bin:$PATH" ESTATE_OUTCOME=success SYNC_OUTCOME=success CHECK_RC=1 \
+  CHECK_LOG="$TMP/c14/check.log" DELIVERY_OUTCOME=success CLONED=4 ESTATE="$TMP/c14/estate" \
+  RUN_URL=http://run GITHUB_REPOSITORY=o/tmpl GH_TOKEN=x SUMMARY_FILE="$TMP/c14/summary" bash "$SCRIPT" > "$TMP/c14/out" 2>&1
+if grep -q 'issue create' "$TMP/c14/calls" && ! grep -q 'replaceable' "$TMP/c14/calls"; then
+  ok "14 replaceable LOOSER line is not listed as a hand edit"; else bad "14" "$(cat "$TMP/c14/calls")"; fi
+
 printf '%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

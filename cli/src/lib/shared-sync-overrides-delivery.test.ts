@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { makeTmpDir } from '../test-utils/tmp.js'
 
 /**
- * `apply_overrides_floor`, the additive-only writer half of `#1352`.
+ * `apply_overrides_floor`, the writer half of `#1352`.
  *
  * ## Why additive-only
  *
@@ -23,8 +23,9 @@ import { makeTmpDir } from '../test-utils/tmp.js'
  * as the unambiguous defect (#1352's own `nanoid`/`js-yaml` cost: a security
  * pin the template held and six repos silently lacked, blocking every open PR
  * in each for up to 38 minutes). So this function writes only the keys the
- * canonical copy declares that the target is MISSING, and never rewrites a
- * key the target already has — whatever its value. That is the whole safety
+ * canonical copy declares that the target is MISSING, and leaves a key the
+ * target already has alone, except to remove a superseded one or to tighten a
+ * strictly wider plain range (#2642), neither of which lowers a floor. That is the whole safety
  * argument, and every test below is either proving that property or proving
  * the function refuses rather than guesses when it cannot be sure.
  *
@@ -36,9 +37,9 @@ import { makeTmpDir } from '../test-utils/tmp.js'
  * would reformat all of that too, and a security-pin PR that also produces an
  * unrelated multi-hundred-line reformatter diff is precondition (3) from
  * `keyMustBeUniformNote` — exactly what "confidence the JSON write does not
- * produce a reformatter diff" is about. So the function only ever INSERTS new
- * lines immediately after `"overrides": {`; every other byte of the file is
- * untouched, which the "byte-identical outside the insert" test below checks
+ * produce a reformatter diff" is about. So the function edits text only: it
+ * inserts after `"overrides": {`, removes a superseded line or replaces one
+ * value. Every other byte of the file is untouched, which the "byte-identical outside the insert" test below checks
  * directly rather than trusting the description.
  *
  * ## Why this extracts the function instead of running the script
@@ -344,6 +345,69 @@ describe('apply_overrides_floor', () => {
       expect(code).toBe(0)
       expect(stdout.trim()).toBe('')
       expect(readFileSync(target, 'utf8')).toBe(body)
+    })
+  })
+
+  describe('strictly wider plain ranges (#2642)', () => {
+    const canon = JSON.stringify(
+      { pnpm: { overrides: { 'vite@<6.4.4': '>=6.4.4 <7', 'sharp@<0.35.0': '>=0.35.0 <0.36' } } },
+      null,
+      2,
+    )
+    /** CRLF-free, oddly spaced on purpose: every byte but the value must survive. */
+    const body = (vite: string, sharp = '>=0.35.0 <0.36') =>
+      `{\n  "name":   "a",\n  "pnpm": {\n    "overrides": {\n      "vite@<6.4.4":  "${vite}" ,\n      "sharp@<0.35.0": "${sharp}"\n    }\n  },\n  "private": true\n}\n`
+
+    it.each(['>=6.4.4', '>=6.4.4 <8', '>=6.0.0 <7', '>=6'])(
+      'replaces %s with the canonical value, changing no other byte, then is a no-op',
+      (value) => {
+        const dir = makeTmpDir('overrides-wider')
+        const canonical = writeFixture(dir, 'canonical.json', canon)
+        const target = writeFixture(dir, 'target.json', body(value))
+
+        const first = run(target, canonical)
+        expect(first.code).toBe(0)
+        expect(first.stdout.trim()).toBe('~vite@<6.4.4')
+        expect(readFileSync(target, 'utf8')).toBe(body('>=6.4.4 <7'))
+
+        const second = run(target, canonical)
+        expect(second.code).toBe(0)
+        expect(second.stdout.trim()).toBe('')
+        expect(readFileSync(target, 'utf8')).toBe(body('>=6.4.4 <7'))
+      },
+    )
+
+    it.each([
+      ['a caret value', '^0.35.0'],
+      ['a narrower range', '>=6.5.0 <6.6.0'],
+      ['a higher floor with no upper bound', '>=6.5.0'],
+      ['a higher floor with a higher upper bound', '>=6.5.0 <9'],
+      ['a lower floor with a lower upper bound', '>=6.0.0 <6.9'],
+      ['the same range spelled in full', '>=6.4.4 <7.0.0'],
+    ])('leaves %s untouched', (_name, value) => {
+      const dir = makeTmpDir('overrides-wider')
+      const canonical = writeFixture(dir, 'canonical.json', canon)
+      const target = writeFixture(dir, 'target.json', body(value))
+
+      const { code, stdout } = run(target, canonical)
+
+      expect(code).toBe(0)
+      expect(stdout.trim()).toBe('')
+      expect(readFileSync(target, 'utf8')).toBe(body(value))
+    })
+
+    it('refuses when the entry is not on a line of its own', () => {
+      const dir = makeTmpDir('overrides-wider')
+      const canonical = writeFixture(dir, 'canonical.json', canon)
+      const oneLine =
+        '{\n  "pnpm": {\n    "overrides": { "vite@<6.4.4": ">=6.4.4", "sharp@<0.35.0": ">=0.35.0 <0.36" }\n  }\n}\n'
+      const target = writeFixture(dir, 'target.json', oneLine)
+
+      const { code, stderr } = run(target, canonical)
+
+      expect(code).toBe(1)
+      expect(stderr).toContain('on a single line -- refusing')
+      expect(readFileSync(target, 'utf8')).toBe(oneLine)
     })
   })
 })

@@ -64,7 +64,8 @@
 #   sh scripts/shared-sync.sh --check --estate ~/code    # report drift, exit 1 if any
 #   sh scripts/shared-sync.sh --rehearse --estate ~/code # prove the candidates, ship nothing
 #   sh scripts/shared-sync.sh --estate ~/code            # rehearse, then open a PR per repo
-#                                                         # (also delivers any missing overridesFloor key, additively, #1352)
+#                                                         # (also delivers any missing overridesFloor key, #1352, and tightens a
+#                                                         # strictly wider `>=A` / `>=A <B` override value to canonical, #2642)
 #   sh scripts/shared-sync.sh --estate ~/code --repo tabsii-crm
 #   sh scripts/shared-sync.sh --estate ~/code --no-rehearse  # ship unproven, loudly
 #   sh scripts/shared-sync.sh --candidates --estate ~/code   # unlisted paths worth triaging (#1108)
@@ -226,7 +227,7 @@ while [ $# -gt 0 ]; do
     --backfill) BACKFILL=1; shift ;;
     # Enumerate rather than threshold (#1271) -- see the block comment above.
     --skeleton-adoption) ADOPTION=1; shift ;;
-    # The additive-only writer half of #1352 (see the block comment above the
+    # Preview of the writer half of #1352 (see the block comment above the
     # DELIVER branch below). Dry-run/report only -- never pushes, never opens
     # a PR, in this version.
     --deliver-overrides) DELIVER=1; shift ;;
@@ -394,7 +395,7 @@ SKELETON_DEFAULT=$(node -e "const m=JSON.parse(require('fs').readFileSync('$MANI
 # baselined ratchet rather than a hard "must be 1" gate.
 UNIFORM=$(node -e "const m=JSON.parse(require('fs').readFileSync('$MANIFEST','utf8')).mustBeUniform||{};console.log(Object.entries(m).map(([p,b])=>p+'\t'+b).join('\n'))")
 
-# `overridesFloor`: the FIFTH list, and the second that never writes.
+# `overridesFloor`: the FIFTH list, which writes only narrow edits.
 #
 # `pnpm.overrides` is a security floor that lives INSIDE package.json, which is
 # legitimately per-repo — name, scripts, dependencies. So none of the four file
@@ -410,11 +411,12 @@ UNIFORM=$(node -e "const m=JSON.parse(require('fs').readFileSync('$MANIFEST','ut
 # a plain-range value LOOSER than the canonical one (#2640). Absence is a defect
 # because an override that is not there is indistinguishable from one that was
 # never needed; a looser value lets the package resolve a version the floor
-# excludes. `--check` reports both; a round delivers only keys, never values.
+# excludes. `--check` reports both. A round delivers missing keys, and rewrites
+# a value only when it is a plain range strictly wider than canonical (#2642).
 OVERRIDES_FLOOR=$(node -e "const m=JSON.parse(require('fs').readFileSync('$MANIFEST','utf8')).overridesFloor||{};console.log(Object.entries(m).map(([t,c])=>t+'\t'+c).join('\n'))")
 
 # `keyMustBeUniform`: the SIXTH list (#1352, #1367), and like `mustBeUniform`
-# and `overridesFloor` it never writes -- see `keyMustBeUniformNote` in
+# it never writes -- see `keyMustBeUniformNote` in
 # shared-files.json for the full reasoning, including why writing is
 # deliberately not built yet. It is deliberately NOT a replacement for
 # `overridesFloor` above: that list catches a key MISSING outright (the
@@ -494,12 +496,16 @@ join_keys() {
 }
 
 # Drift of a target package.json (stdin) against the canonical copy ($1):
-# prints one `missing <key>`, `superseded <key>` or `looser <key>` line per key.
+# prints `missing <key>`, `superseded <key>`, `looser <key>` and `wider <key>`
+# lines.
 # Superseded = a `pkg@<X` key the canonical lacks, for a package the canonical
 # carries as `pkg@<Y` with Y > X (mirrors apply_overrides_floor). Looser = a key
 # both hold, both values plain `>=A` or `>=A <B` ranges, and the target's admits
-# a version the canonical one excludes; no other value form is judged, and
-# nothing but `--check` acts on it. Exits 3 on bad JSON.
+# a version the canonical one excludes; no other value form is judged. Wider =
+# the looser keys a round rewrites (#2642): strictly wider than canonical, so
+# floor no higher and upper bound absent or no lower (mirrors
+# apply_overrides_floor). A looser key that is not wider has a higher floor or
+# a lower upper bound, and is only reported. Exits 3 on bad JSON.
 overrides_drift() {
   node -e '
   const fs = require("fs")
@@ -536,9 +542,15 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
       if (!a || !b) return false
       return gt(b.lo, a.lo) || (b.hi !== null && (a.hi === null || gt(a.hi, b.hi)))
     })
+    const wider = looser.filter((k) => {
+      const a = range(cur[k])
+      const b = range(canon[k])
+      return !gt(a.lo, b.lo) && (a.hi === null || (b.hi !== null && !gt(b.hi, a.hi)))
+    })
     for (const k of missing) console.log("missing " + k)
     for (const k of superseded) console.log("superseded " + k)
     for (const k of looser) console.log("looser " + k)
+    for (const k of wider) console.log("wider " + k)
   } catch (e) {
     process.exit(3)
   }
@@ -546,10 +558,15 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
 ' "$1"
 }
 
-# The additive-only writer half of `overridesFloor` (#1352). Mutates
-# `$1` (the target package.json) in place, adding every `pnpm.overrides` key
-# `$2` (the canonical copy) declares that `$1` is missing entirely, and
-# NEVER touches a key `$1` already has -- whatever its value.
+# The writer half of `overridesFloor` (#1352). Mutates `$1` (the target
+# package.json) in place, adding every `pnpm.overrides` key `$2` (the canonical
+# copy) declares that `$1` is missing entirely. It leaves a key `$1` already has
+# alone, with two narrow exceptions: a SUPERSEDED key is removed, and (#2642) a
+# value STRICTLY WIDER than canonical is replaced by it -- both plain `>=A` /
+# `>=A <B` ranges, the floor of `$1` no higher, its upper bound absent or no
+# lower, and the two ranges different. So a rewrite can only narrow: it never
+# lowers a floor, and any other value form (`^0.35.0`) is never judged. Only the
+# value on that one line changes.
 #
 # That restriction is the whole safety argument, not an incidental limit.
 # `keyMustBeUniformNote` records why writing stayed unbuilt: a one-way
@@ -562,12 +579,10 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
 # value to destroy. `overridesFloor` already treats absence as the
 # unambiguous defect (the `nanoid`/`js-yaml` cost this issue leads with: a
 # pin the template held and six repos silently lacked, blocking every open PR
-# in each for up to 38 minutes). So this function closes exactly that half of
-# the class -- the half that was reconciled by 2026-08-09 for every live
-# holder anyway (`--check` reports `uniform across 6 repos` for both
-# `pnpm.overrides` and `engines` today) -- and leaves the DIVERGENCE half
-# (an existing key with a disputed value) to `keyMustBeUniform`'s
-# measure-only ratchet, exactly as it is now.
+# in each for up to 38 minutes). So this function closes that half of the
+# class, plus the one present-value case with no dispute in it (strictly wider,
+# above), and leaves every other DIVERGENCE to `keyMustBeUniform`'s
+# measure-only ratchet.
 #
 # Writes via a TEXTUAL SPLICE, not a `JSON.stringify`-and-rewrite, so that
 # `name`/`version`/`scripts`/`dependencies` -- legitimately different in
@@ -578,10 +593,11 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
 # `keyMustBeUniformNote` ("confidence the JSON write does not produce a
 # reformatter diff") made structural rather than merely tested.
 #
-# Prints the applied keys (one per line) on success with something to
+# Prints the applied keys (one per line; `-key` removed, `~key` tightened) on success with something to
 # apply, or nothing when the floor was already met -- both exit 0. Exits 1
 # and writes nothing when it cannot be sure: `$1`/`$2` do not parse as JSON,
-# or `$1` has no literal `"overrides": {` line to anchor the insert on. A
+# `$1` has no literal `"overrides": {` line to anchor on, or a key to remove or
+# tighten is not found on exactly one line of its own. A
 # repo with `pnpm.overrides` expressed any other way (multi-line values,
 # unusual spacing before the brace) is exactly the case a regex should not
 # guess at, so it refuses rather than risk a corrupt write.
@@ -641,7 +657,23 @@ apply_overrides_floor() {
     return p && canonParsed.some((c) => c.name === p.name && gt(c.ver, p.ver))
   })
 
-  if (missing.length === 0 && superseded.length === 0) {
+  // Second narrow exception (#2642): a plain range strictly wider than the
+  // canonical plain range. Anything else, a higher floor included, stays.
+  const range = (v) => {
+    const m = String(v).trim().match(/^>=\s*(\d+(?:\.\d+)*)(?:\s+<\s*(\d+(?:\.\d+)*))?$/)
+    return m && { lo: m[1].split(".").map(Number), hi: m[2] ? m[2].split(".").map(Number) : null }
+  }
+  const wider = Object.keys(canonOverrides).filter((k) => {
+    const a = k in curOverrides && range(curOverrides[k])
+    const b = range(canonOverrides[k])
+    if (!a || !b) return false
+    if (gt(a.lo, b.lo)) return false
+    if (a.hi !== null && (b.hi === null || gt(b.hi, a.hi))) return false
+    const differs = gt(b.lo, a.lo) || (a.hi === null ? b.hi !== null : gt(a.hi, b.hi))
+    return differs
+  })
+
+  if (missing.length === 0 && superseded.length === 0 && wider.length === 0) {
     // Floor already met. True no-op -- exit before touching the file at all.
     process.exit(0)
   }
@@ -664,18 +696,31 @@ apply_overrides_floor() {
     }
   }
 
+  // The line of an entry inside the block: exactly one, else refuse. Group 1
+  // is everything before the value, group 2 the comma and line ending.
+  const locate = (k, what) => {
+    const key = JSON.stringify(k).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const re = new RegExp("^(\\s*" + key + "\\s*:\\s*)\"[^\"]*\"(\\s*,?\\s*)$")
+    const hits = lines.map((l, i) => (re.test(l) ? i : -1)).filter((i) => i > idx)
+    if (hits.length !== 1) {
+      console.error("cannot locate " + what + " key " + k + " on a single line -- refusing")
+      process.exit(1)
+    }
+    return { at: hits[0], m: lines[hits[0]].match(re) }
+  }
+
+  // Replace only the value of each wider entry.
+  for (const k of wider) {
+    const { at, m } = locate(k, "wider")
+    lines[at] = m[1] + JSON.stringify(canonOverrides[k]) + m[2]
+  }
+
   const newLines = missing.map((k) => indent + JSON.stringify(k) + ": " + JSON.stringify(canonOverrides[k]) + ",")
   lines.splice(idx + 1, 0, ...newLines)
 
   // Remove each superseded key: exactly one single-line entry, else refuse.
   for (const k of superseded) {
-    const re = new RegExp("^\\s*" + JSON.stringify(k).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*:\\s*\"[^\"]*\"\\s*(,?)\\s*$")
-    const hits = lines.map((l, i) => (re.test(l) ? i : -1)).filter((i) => i > idx)
-    if (hits.length !== 1) {
-      console.error("cannot locate superseded key " + k + " on a single line -- refusing")
-      process.exit(1)
-    }
-    const at = hits[0]
+    const { at } = locate(k, "superseded")
     const hadComma = /,\s*$/.test(lines[at])
     lines.splice(at, 1)
     // Removed the last entry: the previous entry must lose its comma.
@@ -700,7 +745,7 @@ apply_overrides_floor() {
       process.exit(1)
     }
   }
-  for (const k of missing) {
+  for (const k of missing.concat(wider)) {
     if (JSON.stringify(nowOverrides[k]) !== JSON.stringify(canonOverrides[k])) {
       console.error("post-splice verification failed for key " + k)
       process.exit(1)
@@ -708,7 +753,7 @@ apply_overrides_floor() {
   }
 
   fs.writeFileSync(target, out)
-  console.log(missing.concat(superseded.map((k) => "-" + k)).join("\n"))
+  console.log(missing.concat(superseded.map((k) => "-" + k), wider.map((k) => "~" + k)).join("\n"))
 ' "$1" "$2"
 }
 
@@ -1201,8 +1246,9 @@ diff_files() {
   # rule `CONDITIONAL` above already applies. This is what makes such a repo
   # a SHIP TARGET even when every other list reports it current -- without
   # it, `stage_repo`'s splice below would never run, because the survey loop
-  # only stages a repo `diff_files` already called drifted. A `looser`
-  # value is deliberately not drift: a round cannot fix it (`--check` reports it).
+  # only stages a repo `diff_files` already called drifted. A `wider` value is
+  # drift for the same reason: a round rewrites it (#2642). A `looser` value
+  # that is not wider is not: a round cannot fix it (`--check` reports it).
   if [ -n "$OVERRIDES_FLOOR" ]; then
     out="$out$(printf '%s\n' "$OVERRIDES_FLOOR" | while IFS="$TAB" read -r target canonical; do
       [ -n "$target" ] || continue
@@ -1213,6 +1259,8 @@ diff_files() {
       _sup=$(printf '%s\n' "$_drift" | sed -n 's/^superseded //p')
       [ -n "$_sup" ] && printf ' %s(overrides-superseded:%s)' "$target" "$(printf '%s' "$_sup" | join_keys ,)"
       [ -n "$missing" ] && printf ' %s(overrides:%s)' "$target" "$(printf '%s' "$missing" | join_keys ,)"
+      _wider=$(printf '%s\n' "$_drift" | sed -n 's/^wider //p')
+      [ -n "$_wider" ] && printf ' %s(overrides-wider:%s)' "$target" "$(printf '%s' "$_wider" | join_keys ,)"
     done)"
   fi
   echo "$out"
@@ -1902,9 +1950,9 @@ if [ -n "$CANDIDATES" ]; then
   exit 0
 fi
 
-# --deliver-overrides: a STANDALONE PREVIEW of the additive half of #1352.
+# --deliver-overrides: a STANDALONE PREVIEW of the writer half of #1352.
 #
-# `overridesFloor` and `keyMustBeUniform` both stay measure-only -- see
+# `keyMustBeUniform` stays measure-only; `overridesFloor` writes narrow edits -- see
 # `apply_overrides_floor()` above for the full argument. Real delivery is no
 # longer confined to this mode: `stage_repo`/`ship_repo` below now call
 # `apply_overrides_floor()` too, so an ordinary `sh scripts/shared-sync.sh
@@ -1937,7 +1985,7 @@ if [ -n "$DELIVER" ]; then
   fi
   trap 'wt_log_run_end' EXIT
 
-  printf '\ndeliver-overrides -- additive-only dry run, nothing pushed (shared-files.json overridesFloor)\n'
+  printf '\ndeliver-overrides -- dry run, nothing pushed (shared-files.json overridesFloor)\n'
   # `would_deliver`/`deliver_failed` are read back OUTSIDE the piped `while`
   # loops below, for the same reason `uniform_worsened` and `key_worsened`
   # are above: a pipe's right-hand side runs in a SUBSHELL in dash, so a
@@ -1965,7 +2013,7 @@ if [ -n "$DELIVER" ]; then
         printf 'failed\n' >> "$dfailed"
         continue
       }
-      missing=$(printf '%s\n' "$_drift" | sed -n -e 's/^missing //p' -e 's/^superseded //p' | join_keys ', ')
+      missing=$(printf '%s\n' "$_drift" | sed -n -e 's/^missing //p' -e 's/^superseded //p' -e 's/^wider //p' | join_keys ', ')
       if [ -z "$missing" ]; then
         printf '    %-24s floor already met -- nothing to deliver\n' "$label"
         continue
@@ -2394,14 +2442,13 @@ stage_repo() {
     done
   fi
 
-  # `overridesFloor` additive delivery -- the distribution half of #1352, now
+  # `overridesFloor` delivery -- the distribution half of #1352, now
   # wired into the ordinary ship path rather than living only in the
   # `--deliver-overrides` dry run. Splices in any `pnpm.overrides` key the
-  # canonical copy declares that this repo is missing OUTRIGHT; never touches
-  # a key already present, whatever its value -- see `apply_overrides_floor`'s
-  # own comment for the full safety argument (the risk is scoped to a
-  # PRESENT, disputed value, and there is none to disturb when the key is
-  # simply absent). Only applies where the target file exists at all: a
+  # canonical copy declares that this repo is missing OUTRIGHT, removes a
+  # superseded key and tightens a strictly wider plain range (#2642); no other
+  # present value is touched -- see `apply_overrides_floor`'s own comment for
+  # the full safety argument. Only applies where the target file exists at all: a
   # plugin repo with no `apps/frontend/package.json` has nothing to splice
   # into, same absence rule `CONDITIONAL` above already follows.
   #
@@ -2422,7 +2469,7 @@ stage_repo() {
       # `apply_overrides_floor` printed nothing on stdout when it changed nothing.
       _ov_applied=$(git -C "$wt" diff --name-only -- "$_ov_target")
       if [ -n "$_ov_applied" ]; then
-        # package.json gained override keys: the lockfile must follow or every
+        # package.json overrides changed: the lockfile must follow or every
         # frozen install (rehearsal, the sync PR's own CI) fails with
         # ERR_PNPM_LOCKFILE_CONFIG_MISMATCH. A failure fails the whole round.
         if ! _ov_lockerr=$(regen_pnpm_lock "$wt" "$_ov_target" 2>&1); then
@@ -2808,7 +2855,7 @@ $(printf '%s\n' "$OVERRIDES_FLOOR" | while IFS="$TAB" read -r _ov_t _ov_c; do
       # Only what this PR actually carries -- same "against origin/<base>, not
       # --cached" reasoning as the FROM_SKELETON block above.
       git -C "$wt" diff --name-only "origin/$base" HEAD -- "$_ov_t" | grep -q . || continue
-      printf -- '- `%s` (pnpm.overrides floor: added missing key(s) from `%s` -- additive only, never rewrites a key you already have)\n' "$_ov_t" "$_ov_c"
+      printf -- '- `%s` (pnpm.overrides floor, from `%s`: adds missing keys, removes superseded ones, and replaces a `>=A` / `>=A <B` value only where yours is strictly wider than canonical; every other value you hold is left alone)\n' "$_ov_t" "$_ov_c"
     done)"
   fi
 
@@ -3222,13 +3269,14 @@ if [ -n "$CHECK" ]; then
   # holding a value LOOSER than the canonical one (#2640).
   # `--check` itself never writes -- it only measures and reports, same as
   # every other list here -- but the gap it reports is no longer stuck at
-  # detection: an ordinary (non-`--check`) round now delivers a missing key,
-  # additively, through `stage_repo`/`ship_repo` (#1352); a looser value is
-  # only reported. This block stays because
+  # detection: an ordinary (non-`--check`) round now delivers a missing key
+  # (#1352) and tightens a strictly wider value (#2642) through
+  # `stage_repo`/`ship_repo`; any other looser value is only reported. This block stays because
   # `--check` is read daily (`scripts/practices-daily.sh`) and a repo between
   # rounds can legitimately be behind for a few hours.
   overrides_missing=0
   overrides_looser=0
+  overrides_wider=0
   if [ -n "$OVERRIDES_FLOOR" ]; then
     printf '\noverridesFloor -- pnpm.overrides keys every repo must declare, no looser than canonical (shared-files.json)\n'
     repos=$(applicable_repo_list)
@@ -3267,6 +3315,7 @@ if [ -n "$CHECK" ]; then
         missing=$(printf '%s\n' "$_drift" | sed -n 's/^missing //p' | join_keys ', ')
         superseded=$(printf '%s\n' "$_drift" | sed -n 's/^superseded //p' | join_keys ', ')
         looser=$(printf '%s\n' "$_drift" | sed -n 's/^looser //p')
+        wider=$(printf '%s\n' "$_drift" | sed -n 's/^wider //p')
         if [ -n "$looser" ]; then
           # One line per key, carrying both values.
           printf '%s\n' "$looser" | while IFS= read -r key; do
@@ -3276,8 +3325,14 @@ if [ -n "$CHECK" ]; then
               const at = (f) => JSON.stringify(JSON.parse(fs.readFileSync(f, "utf8")).pnpm.overrides[k])
               console.log(k + ": " + at(0) + " is looser than canonical " + at(process.argv[1]))
             ' "$canonical" "$key")
+            if printf '%s\n' "$wider" | grep -qxF -- "$key"; then
+              values="$values (replaceable: a round rewrites it)"
+              printf 'wider\n' >> "$ofindings"
+            else
+              values="$values (not rewritten: needs a manual edit)"
+              printf 'looser\n' >> "$ofindings"
+            fi
             printf '    \033[31m%-12s\033[0m %-24s %s\n' 'LOOSER' "$label" "$values"
-            printf 'looser\n' >> "$ofindings"
           done
         fi
         if [ -n "$superseded" ]; then
@@ -3296,6 +3351,7 @@ if [ -n "$CHECK" ]; then
     done
     if grep -qE '^(missing|unreadable)$' "$ofindings" 2>/dev/null; then overrides_missing=1; fi
     if grep -qx 'looser' "$ofindings" 2>/dev/null; then overrides_looser=1; fi
+    if grep -qx 'wider' "$ofindings" 2>/dev/null; then overrides_wider=1; fi
     rm -f "$ofindings"
   fi
 
@@ -3449,7 +3505,7 @@ if [ -n "$CHECK" ]; then
 
   if [ "$drifted" -gt 0 ] || [ "$uniform_worsened" -gt 0 ] || [ "${overrides_missing:-0}" -gt 0 ] ||
     [ "$key_worsened" -gt 0 ] || [ "${self_test_unwired:-0}" -gt 0 ] ||
-    [ "${overrides_looser:-0}" -gt 0 ]; then
+    [ "${overrides_looser:-0}" -gt 0 ] || [ "${overrides_wider:-0}" -gt 0 ]; then
     if [ "$drifted" -gt 0 ]; then
       printf '\n\033[31mShared files have drifted.\033[0m Run without --check to open sync PRs.\n'
     fi
@@ -3461,17 +3517,16 @@ if [ -n "$CHECK" ]; then
     fi
     if [ "${overrides_missing:-0}" -gt 0 ]; then
       printf '\n\033[31mA repo is missing an override the canonical copy declares.\033[0m\n'
-      printf 'Running WITHOUT --check will NOT fix this: overridesFloor never writes, because\n'
-      printf '`pnpm.overrides` lives inside a package.json that is legitimately per-repo and a\n'
-      printf 'whole-file overwrite would clobber everything around it (#1352).\n\n'
-      printf 'Add the missing key(s) to that repo by hand, refresh its lockfile, and check what\n'
+      printf 'Running WITHOUT --check opens a sync PR that adds the missing key(s) (#1352).\n'
+      printf 'If the round refuses that repo, add them by hand, refresh its lockfile, and check what\n'
       printf 'the override was FOR -- a missing security floor usually means the repo is still\n'
       printf 'resolving the vulnerable version, not merely that a line is absent.\n'
     fi
     if [ "${overrides_looser:-0}" -gt 0 ]; then
       printf '\n\033[31mA repo holds an override value looser than the canonical copy.\033[0m\n'
-      printf 'Running WITHOUT --check will NOT fix this: a round never rewrites a value you\n'
-      printf 'already hold. Tighten it to the canonical range by hand and refresh the lockfile.\n'
+      printf 'Running WITHOUT --check will NOT fix this: a round rewrites only a value that is\n'
+      printf 'strictly wider than canonical, never one with a higher floor or another form.\n'
+      printf 'Tighten it by hand and refresh the lockfile.\n'
     fi
     if [ "$key_worsened" -gt 0 ]; then
       printf '\n\033[31mA keyMustBeUniform key exceeded its baseline.\033[0m That is a NEW\n'

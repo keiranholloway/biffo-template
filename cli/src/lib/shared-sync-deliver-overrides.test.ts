@@ -10,7 +10,7 @@ import {
 import { makeTmpDir } from '../test-utils/tmp.js'
 
 /**
- * `scripts/shared-sync.sh --deliver-overrides` — the additive-only writer
+ * `scripts/shared-sync.sh --deliver-overrides` — the preview of the writer
  * half of `overridesFloor` (#1352), and the mode this drives end to end.
  *
  * ## Why the full script, not the extracted function
@@ -170,6 +170,38 @@ describe('shared-sync.sh --deliver-overrides', () => {
       },
     )
     expect(branches.trim()).toBe('')
+  })
+
+  it('previews tightening a strictly wider value without pushing', () => {
+    const root = makeTmpDir('deliver-overrides')
+    const estate = join(root, 'estate')
+    mkdirSync(estate, { recursive: true })
+
+    const template = makeTemplateCheckout(estate, {
+      manifest: {
+        overridesFloor: {
+          'apps/frontend/package.json': '_skeletons/sibling-template/apps/frontend/package.json',
+        },
+      },
+      files: {
+        '_skeletons/sibling-template/apps/frontend/package.json': CANONICAL_PACKAGE_JSON,
+      },
+    })
+    const { origin } = makeSatellite(
+      estate,
+      'tabsii-fixture-wider',
+      CANONICAL_PACKAGE_JSON.replace('">=3.3.17 <4"', '">=3.3.17"'),
+    )
+    const head = () =>
+      execFileSync('git', ['-C', origin, 'for-each-ref'], { encoding: 'utf8' }).trim()
+    const before = head()
+
+    const { code, out } = runDeliver(template, estate)
+
+    expect(out).toMatch(/WOULD DELIVER.*tabsii-fixture-wider\s+~nanoid@<3\.3\.17/)
+    expect(out).toContain('1 repo(s) would receive a delivery, 0 failure(s)')
+    expect(code).toBe(0)
+    expect(head()).toBe(before)
   })
 
   it('reports "floor already met" and delivers nothing when the satellite already matches', () => {

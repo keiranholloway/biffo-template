@@ -15,7 +15,8 @@ import { makeTmpDir } from '../test-utils/tmp.js'
 /**
  * `overridesFloor` compares values as well as keys (#2640): a satellite whose
  * plain `>=A` / `>=A <B` override admits a version the canonical range excludes
- * is reported `LOOSER`. Report only -- nothing is delivered for it.
+ * is reported `LOOSER`. A strictly wider one is also drift, because a round
+ * rewrites it (#2642); a higher floor or lower ceiling is only reported.
  */
 
 const CANONICAL_PATH = '_skeletons/plugin-template/web-admin/package.json'
@@ -81,11 +82,12 @@ describe('shared-sync.sh --check reports override values looser than canonical',
     const { code, out } = check(canonicalText, copyWith(canonicalText, { [VITE]: '>=6.4.4' }))
 
     expect(out).toMatch(
-      /LOOSER\s+sat-vite\s+vite@<6\.4\.4: ">=6\.4\.4" is looser than canonical ">=6\.4\.4 <7"\n/,
+      /LOOSER\s+sat-vite\s+vite@<6\.4\.4: ">=6\.4\.4" is looser than canonical ">=6\.4\.4 <7" \(replaceable: a round rewrites it\)\n/,
     )
     expect(out).not.toContain('floor met')
-    // Report only: a looser value is not shared-file drift, so no round ships it.
-    expect(out).toContain('1 current, 0 drifted')
+    // Strictly wider, so a round ships it: the repo is drifted.
+    expect(out).toContain(`${TARGET}(overrides-wider:${VITE})`)
+    expect(out).toContain('0 current, 1 drifted')
     expect(code).toBe(1)
   })
 
@@ -96,6 +98,17 @@ describe('shared-sync.sh --check reports override values looser than canonical',
     const { code, out } = check(canonicalText, copyWith(canonicalText, { [VITE]: value }))
 
     expect(out).toContain(`${VITE}: "${value}" is looser than canonical ">=6.4.4 <7"`)
+    expect(code).toBe(1)
+  })
+
+  it('only reports a looser value with a higher floor: not replaceable, not drift', () => {
+    const { code, out } = check(canonicalText, copyWith(canonicalText, { [VITE]: '>=6.5.0' }))
+
+    expect(out).toContain(
+      'is looser than canonical ">=6.4.4 <7" (not rewritten: needs a manual edit)',
+    )
+    expect(out).toContain('1 current, 0 drifted')
+    expect(out).not.toContain('replaceable')
     expect(code).toBe(1)
   })
 

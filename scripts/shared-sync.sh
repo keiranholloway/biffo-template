@@ -405,10 +405,12 @@ UNIFORM=$(node -e "const m=JSON.parse(require('fs').readFileSync('$MANIFEST','ut
 # the same one hours later; nanoid then reddened the estate. Each was found
 # because CI happened to run, not because anything looked.
 #
-# Emitted as `target<TAB>canonical`. Compares KEYS only, and only in one
-# direction: a repo may declare extra overrides, but must not be MISSING one the
-# canonical declares. Absence is the defect — an override that is not there is
-# indistinguishable from one that was never needed.
+# Emitted as `target<TAB>canonical`. One direction only: a repo may declare
+# extra overrides, but must not be MISSING one the canonical declares, nor hold
+# a plain-range value LOOSER than the canonical one (#2640). Absence is a defect
+# because an override that is not there is indistinguishable from one that was
+# never needed; a looser value lets the package resolve a version the floor
+# excludes. `--check` reports both; a round delivers only keys, never values.
 OVERRIDES_FLOOR=$(node -e "const m=JSON.parse(require('fs').readFileSync('$MANIFEST','utf8')).overridesFloor||{};console.log(Object.entries(m).map(([t,c])=>t+'\t'+c).join('\n'))")
 
 # `keyMustBeUniform`: the SIXTH list (#1352, #1367), and like `mustBeUniform`
@@ -416,8 +418,8 @@ OVERRIDES_FLOOR=$(node -e "const m=JSON.parse(require('fs').readFileSync('$MANIF
 # shared-files.json for the full reasoning, including why writing is
 # deliberately not built yet. It is deliberately NOT a replacement for
 # `overridesFloor` above: that list catches a key MISSING outright (the
-# #1352 shape); this one catches the key present in every repo but disagreeing
-# on its VALUE (the #1367 shape a presence-only check cannot see), and treats
+# #1352 shape) or holding a looser plain range than canonical; this one catches
+# repos disagreeing on a VALUE in any form (the #1367 shape), and treats
 # absence as one more disagreeing value rather than a separate check --
 # so a repo `overridesFloor` already flags as MISSING is also counted here as
 # a variant, and the two reports corroborate rather than duplicate.
@@ -492,9 +494,12 @@ join_keys() {
 }
 
 # Drift of a target package.json (stdin) against the canonical copy ($1):
-# prints one `missing <key>` or `superseded <key>` line per key. Superseded = a
-# `pkg@<X` key the canonical lacks, for a package the canonical carries as
-# `pkg@<Y` with Y > X (mirrors apply_overrides_floor). Exits 3 on bad JSON.
+# prints one `missing <key>`, `superseded <key>` or `looser <key>` line per key.
+# Superseded = a `pkg@<X` key the canonical lacks, for a package the canonical
+# carries as `pkg@<Y` with Y > X (mirrors apply_overrides_floor). Looser = a key
+# both hold, both values plain `>=A` or `>=A <B` ranges, and the target's admits
+# a version the canonical one excludes; no other value form is judged, and
+# nothing but `--check` acts on it. Exits 3 on bad JSON.
 overrides_drift() {
   node -e '
   const fs = require("fs")
@@ -521,8 +526,19 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
       const p = parse(k)
       return p && cp.some((c) => c.name === p.name && gt(c.ver, p.ver))
     })
+    const range = (v) => {
+      const m = String(v).trim().match(/^>=\s*(\d+(?:\.\d+)*)(?:\s+<\s*(\d+(?:\.\d+)*))?$/)
+      return m && { lo: m[1].split(".").map(Number), hi: m[2] ? m[2].split(".").map(Number) : null }
+    }
+    const looser = Object.keys(canon).filter((k) => {
+      const a = k in cur && range(cur[k])
+      const b = range(canon[k])
+      if (!a || !b) return false
+      return gt(b.lo, a.lo) || (b.hi !== null && (a.hi === null || gt(a.hi, b.hi)))
+    })
     for (const k of missing) console.log("missing " + k)
     for (const k of superseded) console.log("superseded " + k)
+    for (const k of looser) console.log("looser " + k)
   } catch (e) {
     process.exit(3)
   }
@@ -1185,7 +1201,8 @@ diff_files() {
   # rule `CONDITIONAL` above already applies. This is what makes such a repo
   # a SHIP TARGET even when every other list reports it current -- without
   # it, `stage_repo`'s splice below would never run, because the survey loop
-  # only stages a repo `diff_files` already called drifted.
+  # only stages a repo `diff_files` already called drifted. A `looser`
+  # value is deliberately not drift: a round cannot fix it (`--check` reports it).
   if [ -n "$OVERRIDES_FLOOR" ]; then
     out="$out$(printf '%s\n' "$OVERRIDES_FLOOR" | while IFS="$TAB" read -r target canonical; do
       [ -n "$target" ] || continue
@@ -3201,16 +3218,19 @@ if [ -n "$CHECK" ]; then
 
   # ── overridesFloor ────────────────────────────────────────────────────────
   #
-  # Reports a repo MISSING an override key the canonical copy declares.
+  # Reports a repo MISSING an override key the canonical copy declares, or
+  # holding a value LOOSER than the canonical one (#2640).
   # `--check` itself never writes -- it only measures and reports, same as
   # every other list here -- but the gap it reports is no longer stuck at
-  # detection: an ordinary (non-`--check`) round now delivers it, additively,
-  # through `stage_repo`/`ship_repo` (#1352). This block stays because
+  # detection: an ordinary (non-`--check`) round now delivers a missing key,
+  # additively, through `stage_repo`/`ship_repo` (#1352); a looser value is
+  # only reported. This block stays because
   # `--check` is read daily (`scripts/practices-daily.sh`) and a repo between
   # rounds can legitimately be behind for a few hours.
   overrides_missing=0
+  overrides_looser=0
   if [ -n "$OVERRIDES_FLOOR" ]; then
-    printf '\noverridesFloor -- pnpm.overrides keys every repo must declare (shared-files.json)\n'
+    printf '\noverridesFloor -- pnpm.overrides keys every repo must declare, no looser than canonical (shared-files.json)\n'
     repos=$(applicable_repo_list)
     ofindings=$(mktemp)
     printf '%s\n' "$OVERRIDES_FLOOR" | while IFS="$TAB" read -r target canonical; do
@@ -3246,6 +3266,20 @@ if [ -n "$CHECK" ]; then
         }
         missing=$(printf '%s\n' "$_drift" | sed -n 's/^missing //p' | join_keys ', ')
         superseded=$(printf '%s\n' "$_drift" | sed -n 's/^superseded //p' | join_keys ', ')
+        looser=$(printf '%s\n' "$_drift" | sed -n 's/^looser //p')
+        if [ -n "$looser" ]; then
+          # One line per key, carrying both values.
+          printf '%s\n' "$looser" | while IFS= read -r key; do
+            values=$(printf '%s' "$have" | node -e '
+              const fs = require("fs")
+              const k = process.argv[2]
+              const at = (f) => JSON.stringify(JSON.parse(fs.readFileSync(f, "utf8")).pnpm.overrides[k])
+              console.log(k + ": " + at(0) + " is looser than canonical " + at(process.argv[1]))
+            ' "$canonical" "$key")
+            printf '    \033[31m%-12s\033[0m %-24s %s\n' 'LOOSER' "$label" "$values"
+            printf 'looser\n' >> "$ofindings"
+          done
+        fi
         if [ -n "$superseded" ]; then
           printf '    \033[31m%-12s\033[0m %-24s superseded (canonical key wins): %s\n' 'SUPERSEDED' "$label" "$superseded"
           printf 'missing\n' >> "$ofindings"
@@ -3253,7 +3287,7 @@ if [ -n "$CHECK" ]; then
         if [ -n "$missing" ]; then
           printf '    \033[31m%-12s\033[0m %-24s missing: %s\n' 'MISSING' "$label" "$missing"
           printf 'missing\n' >> "$ofindings"
-        elif [ -n "$superseded" ]; then
+        elif [ -n "$superseded" ] || [ -n "$looser" ]; then
           :
         else
           printf '    %-12s %-24s %s override(s), floor met\n' 'ok' "$label" "$n"
@@ -3261,6 +3295,7 @@ if [ -n "$CHECK" ]; then
       done
     done
     if grep -qE '^(missing|unreadable)$' "$ofindings" 2>/dev/null; then overrides_missing=1; fi
+    if grep -qx 'looser' "$ofindings" 2>/dev/null; then overrides_looser=1; fi
     rm -f "$ofindings"
   fi
 
@@ -3413,7 +3448,8 @@ if [ -n "$CHECK" ]; then
   fi
 
   if [ "$drifted" -gt 0 ] || [ "$uniform_worsened" -gt 0 ] || [ "${overrides_missing:-0}" -gt 0 ] ||
-    [ "$key_worsened" -gt 0 ] || [ "${self_test_unwired:-0}" -gt 0 ]; then
+    [ "$key_worsened" -gt 0 ] || [ "${self_test_unwired:-0}" -gt 0 ] ||
+    [ "${overrides_looser:-0}" -gt 0 ]; then
     if [ "$drifted" -gt 0 ]; then
       printf '\n\033[31mShared files have drifted.\033[0m Run without --check to open sync PRs.\n'
     fi
@@ -3431,6 +3467,11 @@ if [ -n "$CHECK" ]; then
       printf 'Add the missing key(s) to that repo by hand, refresh its lockfile, and check what\n'
       printf 'the override was FOR -- a missing security floor usually means the repo is still\n'
       printf 'resolving the vulnerable version, not merely that a line is absent.\n'
+    fi
+    if [ "${overrides_looser:-0}" -gt 0 ]; then
+      printf '\n\033[31mA repo holds an override value looser than the canonical copy.\033[0m\n'
+      printf 'Running WITHOUT --check will NOT fix this: a round never rewrites a value you\n'
+      printf 'already hold. Tighten it to the canonical range by hand and refresh the lockfile.\n'
     fi
     if [ "$key_worsened" -gt 0 ]; then
       printf '\n\033[31mA keyMustBeUniform key exceeded its baseline.\033[0m That is a NEW\n'

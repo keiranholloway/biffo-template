@@ -787,10 +787,10 @@ first, and it is there now.
   overwrites it, `seed` leaves it alone forever. Both create where absent.
 - **`mustBeUniform`** — a `path → baseline variant count` map for **whole
   files** that should read **identically** across every repo that holds them.
-- **`overridesFloor`** — a `target → canonical source` map that checks only
-  the override **keys** inside `pnpm.overrides`, in one direction: a repo may
-  declare extra overrides, but must not be **missing** one the canonical copy
-  declares.
+- **`overridesFloor`** — a `target → canonical source` map that checks
+  `pnpm.overrides` in one direction: a repo may declare extra overrides, but
+  must not be **missing** a key the canonical copy declares, nor hold a
+  `>=A` / `>=A <B` value **looser** than the canonical one.
 - **`keyMustBeUniform`** — a `file → dotted key path → baseline variant
 count` map for a **subtree** of a file that should read identically even
   though the file as a whole legitimately differs per repo.
@@ -936,11 +936,11 @@ The class has **two symptoms**, and one list does not cover both. `nanoid` is
 absence — a repo silently missing a key the canonical copy has. `undici` is
 divergence — every repo but `tabsii-intake` already had the key, they simply
 disagreed about its value. **`overridesFloor`** was built first, the same
-morning, for the absence half: it compares override **keys** in one direction
+morning, for the absence half: it compared override **keys** in one direction
 — extra is fine, missing is the defect — and its first real run correctly
-flagged `tabsii-intake` as `MISSING: undici@<7.29.0`. It does not, and by
-design cannot, see two present values disagreeing: it never reads the
-override's _value_, only whether the key exists. **`keyMustBeUniform`** is the
+flagged `tabsii-intake` as `MISSING: undici@<7.29.0`. It now also reports a
+plain-range value **looser** than the canonical one (#2640, `--check` only),
+but no other disagreement between two present values. **`keyMustBeUniform`** is the
 sixth list, built for exactly that gap — the value at a key path, canonicalised
 (object keys sorted recursively, so field order cannot manufacture a false
 variant) and compared across every repo that holds the file, with absence

@@ -272,3 +272,21 @@ else. It is the failure that looks exactly like patience.
 - **Never commit secrets** (keys, tokens, credentials, `.env` values).
 - **Never silently disable a security gate.** If one must be loosened, do it in
   the open and raise a tracking issue to restore it.
+
+## 11. Reconcile Core state on startup
+
+**State this plugin seeds in Core (workflow definitions, agent rows, catalog
+rows) is reconciled on startup, never by a hand-run script.** A deploy does not
+update it by itself.
+
+Report it, so the fleet can see that it happened:
+
+- declare
+  `{"reconcile": {"status_url": "https://<domain>/api/v1/plugins/<name>/reconcile-status"}}`
+  in `biffo.plugin.json`;
+- call `report_reconciled()` **only after every reconcile step has succeeded**
+  (needs `biffo-plugin-sdk>=1.10`). The shared plugin host serves the status
+  route, so do not write it yourself.
+
+How to do it, and what the route returns:
+[Reconciling Core state on startup](https://github.com/keiranholloway/biffo-template/blob/dev/docs/guides/plugins.md#reconciling-core-state-on-startup).

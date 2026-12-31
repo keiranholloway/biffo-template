@@ -138,7 +138,7 @@ The starting point to copy is **`_skeletons/plugin-template/biffo.plugin.json`**
 }
 ```
 
-**Fields that are actually validated and used:** `name` (kebab-case), `version` (full semver), `description`, `author`, `tags`, `tables`, `api_routes`, `required_core_version`, `seed` (baseline-row declaration — see below), and — as of #1555 — a `ui_components` entry of type `nav-link`: its `label` is rendered as a link in the portal's admin nav (its `path` is validated but never trusted; see "Partial UI install" below). Anything else you may see in older examples — `event_subscriptions`, `infra_modules`, `dependencies`, and `ui_components` entries of type `page`, `dashboard-widget`, `modal` or `dialog` — is **still ignored by manifest validation and route synthesis today** (event subscriptions run in a plugin's own Lambda via the SDK, not the Core API). Don't rely on those being wired.
+**Fields that are actually validated and used:** `name` (kebab-case), `version` (full semver), `description`, `author`, `tags`, `tables`, `api_routes`, `required_core_version`, `seed` (baseline-row declaration — see below), `reconcile` ([reconcile status](#reconciling-core-state-on-startup)), and — as of #1555 — a `ui_components` entry of type `nav-link`: its `label` is rendered as a link in the portal's admin nav (its `path` is validated but never trusted; see "Partial UI install" below). Anything else you may see in older examples — `event_subscriptions`, `infra_modules`, `dependencies`, and `ui_components` entries of type `page`, `dashboard-widget`, `modal` or `dialog` — is **still ignored by manifest validation and route synthesis today** (event subscriptions run in a plugin's own Lambda via the SDK, not the Core API). Don't rely on those being wired.
 
 ### Tables
 
@@ -229,6 +229,55 @@ The `PUT` body is a JSON object with `model` (1 to 200 characters), `system_prom
 An omitted or null one keeps its stored value; a body with neither is a 422. Any other field is accepted and ignored, so you may send a row you read back with the new value in it. `active`, `role` and the rest cannot be changed here. An inactive row can be updated and stays inactive (the `GET` routes do not return it). An `agent_key` you do not own is a 404, and nothing is created.
 
 The response is the stored row. A change records the previous values in the row's history, attributed to `system:<plugin>`. Because the seed never overwrites, `PUT` replaces whatever is stored, including an admin's edit: check the stored value first if that matters.
+
+### Reconciling Core state on startup
+
+**State your plugin seeds in Core (workflow definitions, agent rows, catalog rows) is reconciled on startup, never by a hand-run script.** A deploy does not update that state by itself, so a change that is merged and deployed is not live until your plugin has brought the stored rows up to date.
+
+Reconcile from the lifespan of your `user_ingress` or `admin_ingress` app, which the shared plugin host runs on each cold start. Every step must therefore be idempotent, and must update what has changed, not only create what is missing (`POST /seed` for [agent rows](#reading-and-updating-your-own-agent-rows) never overwrites). A plugin with neither app has no startup under the host, so it cannot report.
+
+**Report it**, so the fleet can see which plugin commit the Core state matches. Declare where to read the status in `biffo.plugin.json`:
+
+```json
+{ "reconcile": { "status_url": "https://<domain>/api/v1/plugins/<name>/reconcile-status" } }
+```
+
+and call `report_reconciled()` **only after every reconcile step has succeeded**:
+
+```python
+from contextlib import asynccontextmanager
+
+from biffo_plugin_sdk import report_reconciled
+from fastapi import FastAPI
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await reconcile_workflow_definitions()  # your own steps; each raises on failure
+    await reconcile_agent_rows()
+    await reconcile_catalog_rows()
+    report_reconciled()  # reached only if every step above succeeded
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+```
+
+- **Never call it from a `finally`,** or after a handler that swallows a failed step.
+- **An exception that leaves startup takes the plugin down:** the host answers 503 on the failed app until a later cold start succeeds. If you would rather keep serving, catch it, log it, and skip `report_reconciled()`.
+- **SDK 1.10 or later** is required: pin `biffo-plugin-sdk>=1.10,<2.0`. The plugin skeleton's `pyproject.toml` still allows 1.9, so raise the floor.
+- **Only under the shared plugin host.** Elsewhere (your own tests, a local run, the plugin's own Lambda) the call records nothing and logs a warning.
+
+**Do not write the status endpoint yourself.** The host serves `GET /api/v1/plugins/<name>/reconcile-status`, without a user token:
+
+| Response                                      | When                                                                                               |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| 200 `{"sha": "<plugin sha last reconciled>"}` | `report_reconciled()` has been called. The sha is the vendored plugin commit.                      |
+| 503                                           | Until it is reported. Also if the plugin's startup failed, or the vendored copy records no commit. |
+
+**This is not the manifest's `seed` block.** [`seed`](#seeding-baseline-rows-biffo-template1554) loads baseline rows for your plugin's **own tables** through the deploy, with no plugin code running, and stays valid. Reconciling covers state your plugin's code writes into Core and has to keep in step with each new version.
+
+The same contract is in the SDK README, under [Reconcile status](../../packages/python-sdk/README.md#reconcile-status).
 
 ### Your declared columns are checked against the real database (biffo-template#1556)
 

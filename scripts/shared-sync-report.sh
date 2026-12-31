@@ -108,8 +108,9 @@ else
   fixable=$(grep -E '^[^[:space:]]+ +DRIFTED' "$clean" || true)
   handedit=$(grep -iE 'will NOT fix|by hand|reconcile the copies|no caller anywhere|UNWIRED|^ *WORSENED' "$clean" || true)
   # Per-repo findings the generic text above does not name: overridesFloor
-  # `MISSING <repo> missing: <keys>` lines (WORSENED is already matched above).
-  perrepo=$(grep -E '^[[:space:]]+MISSING[[:space:]]' "$clean" || true)
+  # `MISSING <repo> missing: <keys>` and `LOOSER <repo> <key>: <values>` lines
+  # (WORSENED is already matched above).
+  perrepo=$(grep -E '^[[:space:]]+(MISSING|LOOSER)[[:space:]]' "$clean" || true)
   if [ -n "$perrepo" ]; then
     if [ -n "$handedit" ]; then handedit="${handedit}
 ${perrepo}"; else handedit="$perrepo"; fi
